@@ -81,6 +81,7 @@ compose.desktop {
                 "jdk.charsets",
                 "jdk.crypto.ec",
                 "jdk.unsupported",
+                "jdk.zipfs",
             )
 
             val iconsRoot = project.file("src/desktop-icons")

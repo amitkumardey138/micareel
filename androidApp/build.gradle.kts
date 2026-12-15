@@ -81,6 +81,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.collections.immutable)
     implementation(libs.kotlinx.serialization.json)
+    implementation(libs.jackson.module.kotlin)
     implementation(libs.nicehttp)
     implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:5.3.2")
 

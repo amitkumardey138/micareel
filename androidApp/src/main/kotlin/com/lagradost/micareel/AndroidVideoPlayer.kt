@@ -4,15 +4,19 @@ import android.app.Activity
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.net.Uri
+import android.util.TypedValue
 import android.view.ViewGroup
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -60,6 +64,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -156,12 +161,27 @@ fun AndroidInbuiltPlayerScreen(
     var isLandscape by remember { mutableStateOf(true) }
     var resizeMode by remember { mutableStateOf(AndroidResizeMode.Fit) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
+    var subtitleSizeSp by remember { mutableFloatStateOf(18f) }
     var activeDialog by remember { mutableStateOf(AndroidPlayerDialog.None) }
 
     var audioTracks by remember { mutableStateOf<List<Media3TrackOption>>(emptyList()) }
     var subtitleTracks by remember { mutableStateOf<List<Media3TrackOption>>(emptyList()) }
     var subtitlesDisabled by remember { mutableStateOf(false) }
     var triedUrls by remember(request) { mutableStateOf(setOf(request.initialLink.url)) }
+    var nextEpisodeCountdown by remember { mutableStateOf<Int?>(null) }
+
+    val localSubLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            val sub = SubtitleFile(lang = uri.lastPathSegment ?: "Local Subtitle", url = uri.toString())
+            if (currentSubtitles.none { it.url == sub.url }) {
+                currentSubtitles = currentSubtitles + sub
+            }
+            activeSubtitle = sub
+            activeDialog = AndroidPlayerDialog.None
+        }
+    }
 
     // Enter landscape & immersive mode while player is open
     DisposableEffect(activity, isLandscape) {
@@ -229,6 +249,9 @@ fun AndroidInbuiltPlayerScreen(
                 if (playbackState == Player.STATE_READY) {
                     playerError = null
                     totalTimeMs = exoPlayer.duration.coerceAtLeast(0L)
+                }
+                if (playbackState == Player.STATE_ENDED && currentEpIndex in 0 until request.episodes.lastIndex) {
+                    nextEpisodeCountdown = 5
                 }
             }
 
@@ -326,6 +349,21 @@ fun AndroidInbuiltPlayerScreen(
         exoPlayer.playWhenReady = true
     }
 
+    LaunchedEffect(nextEpisodeCountdown) {
+        val count = nextEpisodeCountdown ?: return@LaunchedEffect
+        if (count <= 0) {
+            nextEpisodeCountdown = null
+            if (currentEpIndex in 0 until request.episodes.lastIndex) {
+                // Handled below after switchToEpisode is declared
+            }
+        } else {
+            delay(1000)
+            if (nextEpisodeCountdown == count) {
+                nextEpisodeCountdown = count - 1
+            }
+        }
+    }
+
     // Poll playback progress
     LaunchedEffect(exoPlayer) {
         while (true) {
@@ -353,6 +391,7 @@ fun AndroidInbuiltPlayerScreen(
     fun switchToEpisode(index: Int) {
         val src = request.source ?: return
         val ep = request.episodes.getOrNull(index) ?: return
+        nextEpisodeCountdown = null
         activeDialog = AndroidPlayerDialog.None
         isBuffering = true
         playerError = null
@@ -386,6 +425,12 @@ fun AndroidInbuiltPlayerScreen(
         }
     }
 
+    LaunchedEffect(nextEpisodeCountdown) {
+        if (nextEpisodeCountdown == 0 && currentEpIndex in 0 until request.episodes.lastIndex) {
+            switchToEpisode(currentEpIndex + 1)
+        }
+    }
+
     BackHandler {
         when {
             activeDialog != AndroidPlayerDialog.None -> activeDialog = AndroidPlayerDialog.None
@@ -398,11 +443,22 @@ fun AndroidInbuiltPlayerScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-            ) {
-                controlsVisible = !controlsVisible
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onTap = { controlsVisible = !controlsVisible },
+                    onDoubleTap = { offset ->
+                        if (!isLocked) {
+                            val halfWidth = size.width / 2f
+                            if (offset.x < halfWidth) {
+                                exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
+                            } else {
+                                val target = (exoPlayer.currentPosition + 10_000L)
+                                    .coerceAtMost(totalTimeMs.coerceAtLeast(exoPlayer.currentPosition + 10_000L))
+                                exoPlayer.seekTo(target)
+                            }
+                        }
+                    },
+                )
             },
     ) {
         AndroidView(
@@ -421,6 +477,7 @@ fun AndroidInbuiltPlayerScreen(
                 if (view.resizeMode != resizeMode.mode) {
                     view.resizeMode = resizeMode.mode
                 }
+                view.subtitleView?.setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, subtitleSizeSp)
             },
             modifier = Modifier.fillMaxSize(),
         )
@@ -649,6 +706,26 @@ fun AndroidInbuiltPlayerScreen(
                                 style = MaterialTheme.typography.labelMedium,
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (currentEpIndex > 0) {
+                                    PlayerChipButton(
+                                        text = "⏮ Prev",
+                                        onClick = { switchToEpisode(currentEpIndex - 1) },
+                                    )
+                                }
+                                if (currentEpIndex in 0 until request.episodes.lastIndex) {
+                                    PlayerChipButton(
+                                        text = "Next ⏭",
+                                        onClick = { switchToEpisode(currentEpIndex + 1) },
+                                    )
+                                }
+                                PlayerChipButton(
+                                    text = "+85s",
+                                    onClick = {
+                                        val target = (exoPlayer.currentPosition + 85_000L)
+                                            .coerceAtMost(totalTimeMs.coerceAtLeast(exoPlayer.currentPosition + 85_000L))
+                                        exoPlayer.seekTo(target)
+                                    },
+                                )
                                 PlayerChipButton(
                                     text = "${playbackSpeed}x",
                                     onClick = { activeDialog = AndroidPlayerDialog.Speed },
@@ -665,6 +742,37 @@ fun AndroidInbuiltPlayerScreen(
                                     onClick = { isLandscape = !isLandscape },
                                 )
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Auto-next episode countdown overlay
+        nextEpisodeCountdown?.let { sec ->
+            Surface(
+                color = Color(0xE614161F),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .systemBarsPadding()
+                    .padding(20.dp),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Next episode in ${sec}s...",
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { nextEpisodeCountdown = null }) {
+                            Text("Cancel")
+                        }
+                        OutlinedButton(onClick = { switchToEpisode(currentEpIndex + 1) }) {
+                            Text("Play Now")
                         }
                     }
                 }
@@ -781,6 +889,14 @@ fun AndroidInbuiltPlayerScreen(
                                     label = { Text(track.label) },
                                 )
                             }
+                            OutlinedButton(
+                                onClick = {
+                                    localSubLauncher.launch(arrayOf("application/x-subrip", "text/vtt", "text/plain", "*/*"))
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                            ) {
+                                Text("+ Load .srt / .vtt")
+                            }
                         }
 
                         if (currentSubtitles.isNotEmpty()) {
@@ -796,6 +912,17 @@ fun AndroidInbuiltPlayerScreen(
                                         label = { Text(sub.lang) },
                                     )
                                 }
+                            }
+                        }
+
+                        Text("Subtitle Size", style = MaterialTheme.typography.labelLarge)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("Small" to 14f, "Medium" to 18f, "Large" to 24f).forEach { (label, sp) ->
+                                FilterChip(
+                                    selected = subtitleSizeSp == sp,
+                                    onClick = { subtitleSizeSp = sp },
+                                    label = { Text(label) },
+                                )
                             }
                         }
                     }

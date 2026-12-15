@@ -14,6 +14,7 @@ import java.io.File
 class MicaReelApp : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
+        com.lagradost.cloudstream3.CloudStreamApp.context = this
         AndroidNetworkConfig.init(this)
     }
 

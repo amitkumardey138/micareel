@@ -14,6 +14,7 @@ import com.lagradost.cloudstream4.theme.CloudStreamThemeMode
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.lagradost.cloudstream3.CommonActivity.activity = this
         enableEdgeToEdge()
 
         val prefs = AndroidNetworkConfig.preferences(this)

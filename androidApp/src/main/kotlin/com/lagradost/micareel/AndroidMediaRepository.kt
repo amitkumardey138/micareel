@@ -151,16 +151,23 @@ class AndroidMediaRepository(private val context: Context) {
             val pages = api.mainPage
             if (pages.isEmpty()) return@withContext emptyList()
 
+            var firstError: Throwable? = null
             val loaded = coroutineScope {
                 pages.take(6).map { page ->
                     async {
                         runCatching {
-                            withTimeoutOrNull(14_000L) {
+                            withTimeoutOrNull(20_000L) {
                                 api.getMainPage(1, MainPageRequest(page.name, page.data, false))
                             }?.items.orEmpty()
+                        }.onFailure { err ->
+                            if (firstError == null) firstError = err
                         }.getOrDefault(emptyList())
                     }
                 }.awaitAll().flatten().filter { it.list.isNotEmpty() }
+            }
+
+            if (loaded.isEmpty() && firstError != null) {
+                throw firstError!!
             }
 
             if (loaded.isNotEmpty()) {

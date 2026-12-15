@@ -4,6 +4,7 @@ import android.content.Context
 import com.lagradost.cloudstream3.APIHolder
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.plugins.BasePlugin
+import com.lagradost.cloudstream3.plugins.Plugin
 import dalvik.system.PathClassLoader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -48,8 +49,17 @@ object AndroidCs3Loader {
                         ?.takeIf { it.isNotBlank() }
                         ?: error("Missing pluginClassName in manifest.json")
 
+                    val cachedApk = File(
+                        context.codeCacheDir,
+                        "${cs3File.nameWithoutExtension}_${cs3File.lastModified()}.apk",
+                    )
+                    if (!cachedApk.exists() || cachedApk.length() != cs3File.length()) {
+                        if (cachedApk.exists()) cachedApk.setWritable(true)
+                        cs3File.copyTo(cachedApk, overwrite = true)
+                    }
+                    cachedApk.setReadOnly()
                     val loader = PathClassLoader(
-                        cs3File.absolutePath,
+                        cachedApk.absolutePath,
                         AndroidCs3Loader::class.java.classLoader,
                     )
                     val pluginClass = loader.loadClass(className)
@@ -57,7 +67,11 @@ object AndroidCs3Loader {
                         ?: error("$className does not extend BasePlugin")
 
                     instance.filename = cs3File.absolutePath
-                    instance.load()
+                    if (instance is Plugin) {
+                        instance.load(context.applicationContext)
+                    } else {
+                        instance.load()
+                    }
 
                     val registered = APIHolder.allProviders.filter { it.sourcePlugin == cs3File.absolutePath }
                     loadedProvidersByFile[cs3Path] = registered

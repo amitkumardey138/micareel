@@ -1,5 +1,9 @@
 package com.lagradost.micareel
 
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -110,6 +114,23 @@ fun MicaReelAndroidRoot(
     val repoManager = remember(context) { AndroidRepositoryManager(context) }
     val appSettings = rememberAppSettings()
     val extensionsVm = remember(repoManager, appSettings) { ExtensionsViewModel2(appSettings, repoManager) }
+
+    val localCs3Launcher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                val extDir = java.io.File(java.io.File(context.filesDir, "MicaReel"), "Extensions").apply { mkdirs() }
+                val fileName = (uri.lastPathSegment?.substringAfterLast('/') ?: "extension_${System.currentTimeMillis()}.cs3")
+                    .let { if (it.endsWith(".cs3", ignoreCase = true)) it else "$it.cs3" }
+                val dest = java.io.File(extDir, fileName)
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    dest.outputStream().use { output -> input.copyTo(output) }
+                }
+                extensionsVm.onAction(ExtensionsAction.Init)
+            }
+        }
+    }
     val mediaRepo = remember(context) { AndroidMediaRepository(context) }
     val libraryStore = remember(context) { AndroidLibraryStore(context) }
 
@@ -268,12 +289,14 @@ fun MicaReelAndroidRoot(
                     libraryState = libraryState,
                     sources = sources,
                     onItemClick = { item, src -> selectedPreview = item to src },
+                    onRemoveHistory = { url -> libraryStore.removeFromHistory(url) },
                     onClearHistory = { libraryStore.clearHistory() },
                 )
 
                 AndroidTab.Extensions -> AndroidExtensionsScreen(
                     extensionsVm = extensionsVm,
                     onAddRepoClick = { showAddRepoDialog = true },
+                    onImportCs3Click = { localCs3Launcher.launch(arrayOf("*/*")) },
                 )
             }
 
@@ -404,6 +427,9 @@ fun MicaReelAndroidRoot(
     // Settings dialog
     if (showSettings) {
         var currentDoh by remember { mutableStateOf(AndroidNetworkConfig.currentProvider()) }
+        var updateStatus by remember { mutableStateOf<String?>(null) }
+        var updateUrl by remember { mutableStateOf<String?>(null) }
+        var checkingUpdate by remember { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { showSettings = false },
             title = { Text("MicaReel Settings") },
@@ -438,6 +464,52 @@ fun MicaReelAndroidRoot(
                                 label = { Text(provider.label) },
                             )
                         }
+                    }
+
+                    Text("App Updates", style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(
+                            enabled = !checkingUpdate,
+                            onClick = {
+                                checkingUpdate = true
+                                updateStatus = "Checking..."
+                                scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                    runCatching {
+                                        val req = okhttp3.Request.Builder()
+                                            .url("https://api.github.com/repos/micareel/micareel/releases/latest")
+                                            .header("Accept", "application/vnd.github+json")
+                                            .build()
+                                        AndroidNetworkConfig.sharedOkHttpClient.newCall(req).execute().use { resp ->
+                                            val body = resp.body.string()
+                                            val jsonObj = kotlinx.serialization.json.Json.parseToJsonElement(body)
+                                                as kotlinx.serialization.json.JsonObject
+                                            val tag = jsonObj["tag_name"]?.toString()?.trim('"') ?: "latest"
+                                            val htmlUrl = jsonObj["html_url"]?.toString()?.trim('"')
+                                            tag to htmlUrl
+                                        }
+                                    }.onSuccess { (tag, url) ->
+                                        updateStatus = "Latest release: $tag"
+                                        updateUrl = url
+                                        checkingUpdate = false
+                                    }.onFailure {
+                                        updateStatus = "Could not check updates"
+                                        checkingUpdate = false
+                                    }
+                                }
+                            },
+                        ) {
+                            Text(if (checkingUpdate) "Checking..." else "Check for Updates")
+                        }
+                        updateUrl?.let { url ->
+                            TextButton(onClick = {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                            }) {
+                                Text("Open")
+                            }
+                        }
+                    }
+                    updateStatus?.let { st ->
+                        Text(st, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             },
@@ -540,8 +612,18 @@ private fun AndroidHomeScreen(
     }
 
     if (errorMsg != null && rows.isEmpty()) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
             Text(errorMsg.orEmpty(), color = MaterialTheme.colorScheme.error)
+        }
+        return
+    }
+
+    if (!loading && rows.isEmpty()) {
+        Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+            Text(
+                text = "No home rows returned by ${source.displayName}. Try Search or switch provider.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         return
     }
@@ -551,6 +633,59 @@ private fun AndroidHomeScreen(
         contentPadding = PaddingValues(vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
+        val featured = rows.firstOrNull()?.list?.firstOrNull()
+        if (featured != null) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .height(190.dp)
+                        .clickable { onItemClick(featured, source) },
+                ) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        if (!featured.posterUrl.isNullOrBlank()) {
+                            AsyncImage(
+                                model = featured.posterUrl,
+                                contentDescription = featured.name,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(Color.Transparent, Color(0xDD000000)),
+                                    )
+                                )
+                                .padding(16.dp),
+                            contentAlignment = Alignment.BottomStart,
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "FEATURED",
+                                    color = MaterialTheme.colorScheme.primary,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = featured.name,
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         if (libraryState.history.isNotEmpty()) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -670,6 +805,7 @@ private fun AndroidLibraryScreen(
     libraryState: AndroidLibraryState,
     sources: List<AndroidSource>,
     onItemClick: (SearchResponse, AndroidSource) -> Unit,
+    onRemoveHistory: (String) -> Unit,
     onClearHistory: () -> Unit,
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -711,12 +847,29 @@ private fun AndroidLibraryScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         items(libraryState.history) { entry ->
-                            PosterCard(
-                                title = entry.name,
-                                posterUrl = entry.posterUrl,
-                                badge = entry.episodeTitle ?: entry.sourceName,
-                                onClick = { onItemClick(entry.toSearchResponse(), resolveSource(entry.sourceId)) },
-                            )
+                            Box {
+                                PosterCard(
+                                    title = entry.name,
+                                    posterUrl = entry.posterUrl,
+                                    badge = entry.episodeTitle ?: entry.sourceName,
+                                    onClick = { onItemClick(entry.toSearchResponse(), resolveSource(entry.sourceId)) },
+                                )
+                                Surface(
+                                    color = Color(0xCC000000),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(4.dp)
+                                        .clickable { onRemoveHistory(entry.url) },
+                                ) {
+                                    Text(
+                                        text = "✕",
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -754,6 +907,7 @@ private fun AndroidLibraryScreen(
 private fun AndroidExtensionsScreen(
     extensionsVm: ExtensionsViewModel2,
     onAddRepoClick: () -> Unit,
+    onImportCs3Click: () -> Unit,
 ) {
     val state by extensionsVm.state.collectAsState()
     var search by remember { mutableStateOf("") }
@@ -776,6 +930,9 @@ private fun AndroidExtensionsScreen(
             )
             Button(onClick = onAddRepoClick) {
                 Text("+ Repo")
+            }
+            OutlinedButton(onClick = onImportCs3Click) {
+                Text("+ .cs3")
             }
         }
 
@@ -859,7 +1016,7 @@ private fun AndroidExtensionsScreen(
                                 if (downloaded) {
                                     OutlinedButton(
                                         onClick = {
-                                            extensionsVm.onAction(ExtensionsAction.DeletePlugin(plugin.repository))
+                                            extensionsVm.onAction(ExtensionsAction.DeletePlugin(plugin.uuid))
                                         },
                                     ) {
                                         Text("Delete")
@@ -867,7 +1024,7 @@ private fun AndroidExtensionsScreen(
                                 } else {
                                     Button(
                                         onClick = {
-                                            extensionsVm.onAction(ExtensionsAction.DownloadPlugin(plugin.repository))
+                                            extensionsVm.onAction(ExtensionsAction.DownloadPlugin(plugin.uuid))
                                         },
                                     ) {
                                         Text("Install")
