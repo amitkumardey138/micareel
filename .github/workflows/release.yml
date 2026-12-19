@@ -105,16 +105,25 @@ jobs:
           if (-not $iscc) { throw "ISCC.exe not found after installing Inno Setup" }
           & $iscc ".\scripts\MicaReelSetup.iss"
 
-      - name: Build Android APK
+      - name: Build Android Production APK
         shell: pwsh
         env:
           FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
           FIREBASE_WEB_API_KEY: ${{ secrets.FIREBASE_WEB_API_KEY }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          ./gradlew :androidApp:assembleDebug --no-daemon
-          $apk = Get-ChildItem -Path ".\androidApp\build\outputs\apk\debug" -Filter "*.apk" | Select-Object -First 1
-          if (-not $apk) { throw "Android APK not found" }
-          Copy-Item $apk.FullName ".\androidApp\build\outputs\apk\debug\MicaReel-Android-$($env:APP_VERSION).apk" -Force
+          if ($env:ANDROID_KEYSTORE_BASE64) {
+            $ksPath = Join-Path $env:RUNNER_TEMP "micareel-release.jks"
+            [IO.File]::WriteAllBytes($ksPath, [Convert]::FromBase64String($env:ANDROID_KEYSTORE_BASE64))
+            $env:ANDROID_KEYSTORE_PATH = $ksPath
+          }
+          ./gradlew :androidApp:assembleRelease --no-daemon
+          $apk = Get-ChildItem -Path ".\androidApp\build\outputs\apk\release" -Filter "*.apk" | Select-Object -First 1
+          if (-not $apk) { throw "Android Release APK not found" }
+          Copy-Item $apk.FullName ".\androidApp\build\outputs\apk\release\MicaReel-Android-$($env:APP_VERSION).apk" -Force
 
       - name: Upload installer artifact
         uses: actions/upload-artifact@v4
@@ -130,4 +139,4 @@ jobs:
           generate_release_notes: true
           files: |
             desktopApp/build/compose/binaries/main/MicaReel-Setup-*.exe
-            androidApp/build/outputs/apk/debug/MicaReel-Android-*.apk
+            androidApp/build/outputs/apk/release/MicaReel-Android-*.apk
