@@ -52,6 +52,39 @@ tasks.matching { it.name == "createDistributable" || it.name == "run" }.configur
     dependsOn(bundleMpvRuntime)
 }
 
+val generateFirebaseConfig by tasks.registering {
+    val outDir = layout.buildDirectory.dir("generated/firebase")
+    outputs.dir(outDir)
+    doLast {
+        fun loadFromFile(file: File, key: String): String {
+            if (!file.isFile) return ""
+            return file.readLines()
+                .firstOrNull { it.trim().startsWith("$key=") }
+                ?.substringAfter('=')
+                ?.trim()
+                ?.trim('"', '\'')
+                .orEmpty()
+        }
+        val envFile = rootProject.file(".env")
+        val localPropsFile = rootProject.file("local.properties")
+        val projectId = System.getenv("FIREBASE_PROJECT_ID")?.takeIf { it.isNotBlank() }
+            ?: loadFromFile(envFile, "FIREBASE_PROJECT_ID").takeIf { it.isNotBlank() }
+            ?: loadFromFile(localPropsFile, "FIREBASE_PROJECT_ID")
+        val apiKey = System.getenv("FIREBASE_WEB_API_KEY")?.takeIf { it.isNotBlank() }
+            ?: loadFromFile(envFile, "FIREBASE_WEB_API_KEY").takeIf { it.isNotBlank() }
+            ?: loadFromFile(localPropsFile, "FIREBASE_WEB_API_KEY")
+        val propsFile = outDir.get().file("firebase-config.properties").asFile
+        propsFile.parentFile.mkdirs()
+        propsFile.writeText(
+            "FIREBASE_PROJECT_ID=$projectId\nFIREBASE_WEB_API_KEY=$apiKey\n"
+        )
+    }
+}
+
+kotlin.sourceSets.named("jvmMain") {
+    resources.srcDir(generateFirebaseConfig.map { it.outputs.files.singleFile })
+}
+
 compose.desktop {
     application {
         mainClass = "com.lagradost.cloudstream4.MainKt"

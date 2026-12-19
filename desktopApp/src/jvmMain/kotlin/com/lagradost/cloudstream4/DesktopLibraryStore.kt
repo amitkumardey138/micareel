@@ -249,4 +249,16 @@ class DesktopLibraryStore(
         val current = _state.value
         saveToDisk(current.copy(history = emptyList()))
     }
+
+    fun exportJson(): String = synchronized(lock) {
+        json.encodeToString(_state.value)
+    }
+
+    fun importJson(raw: String): Boolean {
+        return runCatching {
+            val imported = json.decodeFromString<DesktopLibraryState>(raw)
+            saveToDisk(imported)
+            true
+        }.getOrDefault(false)
+    }
 }

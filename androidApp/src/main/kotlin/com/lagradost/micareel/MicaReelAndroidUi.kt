@@ -73,6 +73,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
@@ -601,6 +603,142 @@ fun MicaReelAndroidRoot(
                         )
                     }
                     updateStatus?.let { st ->
+                        Text(st, style = MaterialTheme.typography.bodySmall)
+                    }
+
+                    Text("Cloud Sync & Account", style = MaterialTheme.typography.labelLarge)
+                    var fbSession by remember { mutableStateOf(AndroidFirebaseSync.loadSession(context)) }
+                    var fbEmail by remember { mutableStateOf("") }
+                    var fbPassword by remember { mutableStateOf("") }
+                    var fbShowPassword by remember { mutableStateOf(false) }
+                    var fbStatus by remember { mutableStateOf<String?>(null) }
+                    var fbBusy by remember { mutableStateOf(false) }
+
+                    if (!AndroidFirebaseSync.isConfigured) {
+                        Text(
+                            text = "Cloud Sync is not configured in this build.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else if (fbSession != null) {
+                        Text("Signed in: ${fbSession?.email}", style = MaterialTheme.typography.bodySmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                enabled = !fbBusy,
+                                onClick = {
+                                    fbBusy = true
+                                    fbStatus = "Uploading library & repos..."
+                                    scope.launch {
+                                        val bundle = kotlinx.serialization.json.buildJsonObject {
+                                            put("library", kotlinx.serialization.json.JsonPrimitive(libraryStore.exportJson()))
+                                            put("repositories", kotlinx.serialization.json.JsonPrimitive(repoManager.exportRepositoriesJson()))
+                                        }.toString()
+                                        AndroidFirebaseSync.pushLibrary(context, bundle)
+                                            .onSuccess { fbStatus = "Library & repos synced ✓" }
+                                            .onFailure { fbStatus = it.message ?: "Upload failed" }
+                                        fbBusy = false
+                                    }
+                                },
+                            ) { Text("↑ Upload") }
+                            OutlinedButton(
+                                enabled = !fbBusy,
+                                onClick = {
+                                    fbBusy = true
+                                    fbStatus = "Downloading library & repos..."
+                                    scope.launch {
+                                        AndroidFirebaseSync.pullLibrary(context)
+                                            .onSuccess { raw ->
+                                                if (raw.isNullOrBlank()) {
+                                                    fbStatus = "No cloud backup found"
+                                                } else {
+                                                    val parsed = runCatching {
+                                                        kotlinx.serialization.json.Json.parseToJsonElement(raw)
+                                                            as? kotlinx.serialization.json.JsonObject
+                                                    }.getOrNull()
+                                                    val libRaw = parsed?.get("library")?.let {
+                                                        (it as? kotlinx.serialization.json.JsonPrimitive)?.content
+                                                    } ?: raw
+                                                    val repoRaw = parsed?.get("repositories")?.let {
+                                                        (it as? kotlinx.serialization.json.JsonPrimitive)?.content
+                                                    }
+                                                    val okLib = libraryStore.importJson(libRaw)
+                                                    val okRepo = if (!repoRaw.isNullOrBlank()) {
+                                                        repoManager.importRepositoriesJson(repoRaw).also {
+                                                            if (it) extensionsVm.onAction(ExtensionsAction.Init)
+                                                        }
+                                                    } else {
+                                                        false
+                                                    }
+                                                    fbStatus = when {
+                                                        okLib && okRepo -> "Library & repos restored ✓"
+                                                        okLib -> "Library restored ✓"
+                                                        okRepo -> "Repos restored ✓"
+                                                        else -> "Could not parse backup"
+                                                    }
+                                                }
+                                            }
+                                            .onFailure { fbStatus = it.message ?: "Download failed" }
+                                        fbBusy = false
+                                    }
+                                },
+                            ) { Text("↓ Sync") }
+                            TextButton(onClick = {
+                                AndroidFirebaseSync.signOut(context)
+                                fbSession = null
+                                fbStatus = "Signed out"
+                            }) { Text("Sign Out") }
+                        }
+                    } else {
+                        OutlinedTextField(
+                            value = fbEmail,
+                            onValueChange = { fbEmail = it },
+                            label = { Text("Email") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = fbPassword,
+                            onValueChange = { fbPassword = it },
+                            label = { Text("Password") },
+                            singleLine = true,
+                            visualTransformation = if (fbShowPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                TextButton(onClick = { fbShowPassword = !fbShowPassword }) {
+                                    Text(if (fbShowPassword) "Hide" else "Show")
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                enabled = !fbBusy && fbEmail.isNotBlank() && fbPassword.length >= 6,
+                                onClick = {
+                                    fbBusy = true
+                                    fbStatus = "Signing in..."
+                                    scope.launch {
+                                        AndroidFirebaseSync.signIn(context, fbEmail, fbPassword)
+                                            .onSuccess { fbSession = it; fbStatus = "Signed in ✓" }
+                                            .onFailure { fbStatus = it.message ?: "Login failed" }
+                                        fbBusy = false
+                                    }
+                                },
+                            ) { Text("Sign In") }
+                            OutlinedButton(
+                                enabled = !fbBusy && fbEmail.isNotBlank() && fbPassword.length >= 6,
+                                onClick = {
+                                    fbBusy = true
+                                    fbStatus = "Creating account..."
+                                    scope.launch {
+                                        AndroidFirebaseSync.signUp(context, fbEmail, fbPassword)
+                                            .onSuccess { fbSession = it; fbStatus = "Account created ✓" }
+                                            .onFailure { fbStatus = it.message ?: "Sign up failed" }
+                                        fbBusy = false
+                                    }
+                                },
+                            ) { Text("Sign Up") }
+                        }
+                    }
+                    fbStatus?.let { st ->
                         Text(st, style = MaterialTheme.typography.bodySmall)
                     }
 

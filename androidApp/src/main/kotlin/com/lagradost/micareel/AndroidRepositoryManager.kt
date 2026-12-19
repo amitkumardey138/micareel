@@ -87,6 +87,19 @@ class AndroidRepositoryManager(
         }
     }
 
+    fun exportRepositoriesJson(): String = synchronized(lock) {
+        if (!reposFile.exists()) "[]" else reposFile.readText(Charsets.UTF_8)
+    }
+
+    fun importRepositoriesJson(raw: String): Boolean = synchronized(lock) {
+        runCatching {
+            val parsed = json.decodeFromString<List<AndroidStoredRepository>>(raw)
+            baseDir.mkdirs()
+            reposFile.writeText(json.encodeToString(parsed), Charsets.UTF_8)
+            true
+        }.getOrDefault(false)
+    }
+
     override suspend fun getPlugins(
         repository: RepositoryInfo,
         repositoryUuid: Uuid,

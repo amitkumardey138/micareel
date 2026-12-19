@@ -89,6 +89,9 @@ jobs:
 
       - name: Build Windows distributable & one-click installer
         shell: pwsh
+        env:
+          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+          FIREBASE_WEB_API_KEY: ${{ secrets.FIREBASE_WEB_API_KEY }}
         run: |
           ./gradlew :desktopApp:createDistributable --no-daemon
           powershell -ExecutionPolicy Bypass -File .\scripts\bundle_libmpv.ps1
@@ -104,6 +107,9 @@ jobs:
 
       - name: Build Android APK
         shell: pwsh
+        env:
+          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+          FIREBASE_WEB_API_KEY: ${{ secrets.FIREBASE_WEB_API_KEY }}
         run: |
           ./gradlew :androidApp:assembleDebug --no-daemon
           $apk = Get-ChildItem -Path ".\androidApp\build\outputs\apk\debug" -Filter "*.apk" | Select-Object -First 1

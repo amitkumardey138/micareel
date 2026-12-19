@@ -1,3 +1,4 @@
+import com.android.build.gradle.internal.cxx.configure.gradleLocalProperties
 import org.jetbrains.kotlin.gradle.dsl.JvmDefaultMode
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
@@ -21,6 +22,12 @@ android {
         targetSdk = libs.versions.targetSdk.get().toInt()
         versionCode = 1
         versionName = "1.0.0"
+
+        val localProps = gradleLocalProperties(rootDir, project.providers)
+        val fbProjectId = System.getenv("FIREBASE_PROJECT_ID") ?: localProps.getProperty("FIREBASE_PROJECT_ID") ?: ""
+        val fbApiKey = System.getenv("FIREBASE_WEB_API_KEY") ?: localProps.getProperty("FIREBASE_WEB_API_KEY") ?: ""
+        buildConfigField("String", "FIREBASE_PROJECT_ID", "\"${fbProjectId.replace("\"", "\\\"")}\"")
+        buildConfigField("String", "FIREBASE_WEB_API_KEY", "\"${fbApiKey.replace("\"", "\\\"")}\"")
     }
 
     buildTypes {

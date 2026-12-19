@@ -458,13 +458,21 @@ fun main(args: Array<String>) {
                                                             selectedMedia = item
                                                         },
                                                     )
-                                                    DesktopTab.Settings -> DesktopSettingsScreen(
-                                                        appSettings = appSettings,
-                                                        onOpenDonateDialog = {
-                                                            isStartupDonatePrompt = false
-                                                            showDonateDialog = true
-                                                        },
-                                                    )
+                                                    DesktopTab.Settings -> Column(modifier = Modifier.fillMaxSize()) {
+                                                        DesktopFirebaseSyncCard(
+                                                            libraryStore = libraryStore,
+                                                            repositoryManager = remember { DesktopRepositoryManager() },
+                                                            extensionsViewModel = extensionsViewModel,
+                                                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 14.dp),
+                                                        )
+                                                        DesktopSettingsScreen(
+                                                            appSettings = appSettings,
+                                                            onOpenDonateDialog = {
+                                                                isStartupDonatePrompt = false
+                                                                showDonateDialog = true
+                                                            },
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
