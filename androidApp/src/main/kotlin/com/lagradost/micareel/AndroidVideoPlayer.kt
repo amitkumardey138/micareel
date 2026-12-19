@@ -1,9 +1,17 @@
 package com.lagradost.micareel
 
 import android.app.Activity
+import android.app.PictureInPictureParams
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.media.AudioManager
+import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
+import android.os.Build
+import android.util.Rational
 import android.util.TypedValue
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -16,7 +24,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -43,6 +53,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -87,13 +98,23 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import com.lagradost.cloudstream3.Episode
 import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.utils.ExtractorLink
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Request
+import java.io.File
+import java.net.URLEncoder
 
 enum class AndroidResizeMode(val label: String, val mode: Int) {
     Fit("Fit", AspectRatioFrameLayout.RESIZE_MODE_FIT),
@@ -161,8 +182,31 @@ fun AndroidInbuiltPlayerScreen(
     var isLandscape by remember { mutableStateOf(true) }
     var resizeMode by remember { mutableStateOf(AndroidResizeMode.Fit) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
+    var audioBoostDb by remember { mutableIntStateOf(0) }
+    var sleepTimerMinutes by remember { mutableIntStateOf(0) }
+    var sleepSecondsLeft by remember { mutableIntStateOf(0) }
+    var isHolding2x by remember { mutableStateOf(false) }
     var subtitleSizeSp by remember { mutableFloatStateOf(18f) }
+    var subtitleYellow by remember { mutableStateOf(false) }
+    var subtitleBgBox by remember { mutableStateOf(false) }
+    var subtitleOffsetMs by remember { mutableLongStateOf(0L) }
     var activeDialog by remember { mutableStateOf(AndroidPlayerDialog.None) }
+    var gestureHudText by remember { mutableStateOf<String?>(null) }
+
+    val audioManager = remember(context) {
+        context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    }
+    var brightnessLevel by remember {
+        mutableFloatStateOf(
+            activity?.window?.attributes?.screenBrightness?.takeIf { it in 0f..1f } ?: 0.6f
+        )
+    }
+    LaunchedEffect(gestureHudText) {
+        if (gestureHudText != null) {
+            delay(1200)
+            gestureHudText = null
+        }
+    }
 
     var audioTracks by remember { mutableStateOf<List<Media3TrackOption>>(emptyList()) }
     var subtitleTracks by remember { mutableStateOf<List<Media3TrackOption>>(emptyList()) }
@@ -208,6 +252,35 @@ fun AndroidInbuiltPlayerScreen(
 
     val exoPlayer = remember(context) {
         ExoPlayer.Builder(context).build()
+    }
+
+    LaunchedEffect(sleepTimerMinutes) {
+        sleepSecondsLeft = sleepTimerMinutes * 60
+        while (sleepSecondsLeft > 0) {
+            delay(1000)
+            sleepSecondsLeft--
+            if (sleepSecondsLeft == 0) {
+                exoPlayer.pause()
+                sleepTimerMinutes = 0
+                gestureHudText = "Sleep Timer paused video"
+            }
+        }
+    }
+
+    DisposableEffect(exoPlayer, audioBoostDb) {
+        val enhancer = if (audioBoostDb > 0) {
+            runCatching {
+                LoudnessEnhancer(exoPlayer.audioSessionId).apply {
+                    setTargetGain(audioBoostDb * 100)
+                    enabled = true
+                }
+            }.getOrNull()
+        } else {
+            null
+        }
+        onDispose {
+            runCatching { enhancer?.release() }
+        }
     }
 
     fun refreshTracks(tracks: Tracks) {
@@ -296,9 +369,10 @@ fun AndroidInbuiltPlayerScreen(
     }
 
     // Load activeLink + activeSubtitle into ExoPlayer
-    LaunchedEffect(activeLink, activeSubtitle) {
+    LaunchedEffect(activeLink, activeSubtitle, subtitleOffsetMs) {
         isBuffering = true
         playerError = null
+        val savedPos = exoPlayer.currentPosition.coerceAtLeast(0L)
 
         val headers = buildMap {
             putAll(activeLink.headers)
@@ -324,10 +398,15 @@ fun AndroidInbuiltPlayerScreen(
             mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_MPD)
         }
 
-        val subConfigs = activeSubtitle?.url?.takeIf { it.isNotBlank() }?.let { subUrl ->
-            val mime = if (subUrl.contains(".vtt", ignoreCase = true)) MimeTypes.TEXT_VTT else MimeTypes.APPLICATION_SUBRIP
+        val subConfigs = activeSubtitle?.url?.takeIf { it.isNotBlank() }?.let { rawSubUrl ->
+            val resolvedUri = if (subtitleOffsetMs != 0L) {
+                buildShiftedSubtitleUri(context, rawSubUrl, subtitleOffsetMs) ?: Uri.parse(rawSubUrl)
+            } else {
+                Uri.parse(rawSubUrl)
+            }
+            val mime = if (rawSubUrl.contains(".vtt", ignoreCase = true)) MimeTypes.TEXT_VTT else MimeTypes.APPLICATION_SUBRIP
             listOf(
-                MediaItem.SubtitleConfiguration.Builder(Uri.parse(subUrl))
+                MediaItem.SubtitleConfiguration.Builder(resolvedUri)
                     .setMimeType(mime)
                     .setLanguage(activeSubtitle?.lang ?: "en")
                     .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
@@ -338,7 +417,9 @@ fun AndroidInbuiltPlayerScreen(
             mediaItemBuilder.setSubtitleConfigurations(subConfigs)
         }
 
-        val resumeMs = request.mediaItem?.let { libraryStore.getSavedPositionMs(it.url, currentEpIndex) } ?: 0L
+        val resumeMs = if (savedPos > 5_000L) savedPos else {
+            request.mediaItem?.let { libraryStore.getSavedPositionMs(it.url, currentEpIndex) } ?: 0L
+        }
         val mediaSource = mediaSourceFactory.createMediaSource(mediaItemBuilder.build())
         exoPlayer.setMediaSource(mediaSource)
         exoPlayer.prepare()
@@ -445,6 +526,24 @@ fun AndroidInbuiltPlayerScreen(
             .background(Color.Black)
             .pointerInput(Unit) {
                 detectTapGestures(
+                    onPress = {
+                        if (!isLocked) {
+                            val holdJob = scope.launch {
+                                delay(380)
+                                isHolding2x = true
+                                exoPlayer.playbackParameters = PlaybackParameters(2.0f)
+                                gestureHudText = "⏩ 2x Speed"
+                            }
+                            tryAwaitRelease()
+                            holdJob.cancel()
+                            if (isHolding2x) {
+                                isHolding2x = false
+                                exoPlayer.playbackParameters = PlaybackParameters(playbackSpeed)
+                            }
+                        } else {
+                            tryAwaitRelease()
+                        }
+                    },
                     onTap = { controlsVisible = !controlsVisible },
                     onDoubleTap = { offset ->
                         if (!isLocked) {
@@ -456,6 +555,76 @@ fun AndroidInbuiltPlayerScreen(
                                     .coerceAtMost(totalTimeMs.coerceAtLeast(exoPlayer.currentPosition + 10_000L))
                                 exoPlayer.seekTo(target)
                             }
+                        }
+                    },
+                )
+            }
+            .pointerInput(isLocked) {
+                var startX = 0f
+                var volAcc = 0f
+                detectVerticalDragGestures(
+                    onDragStart = { offset ->
+                        startX = offset.x
+                        volAcc = 0f
+                    },
+                    onVerticalDrag = { _, dragAmount ->
+                        if (isLocked) return@detectVerticalDragGestures
+                        val halfWidth = size.width / 2f
+                        val deltaFrac = -dragAmount / (size.height.coerceAtLeast(400) * 0.6f)
+                        if (startX < halfWidth) {
+                            brightnessLevel = (brightnessLevel + deltaFrac).coerceIn(0.05f, 1.0f)
+                            activity?.window?.let { win ->
+                                val lp = win.attributes
+                                lp.screenBrightness = brightnessLevel
+                                win.attributes = lp
+                            }
+                            gestureHudText = "☀ Brightness ${(brightnessLevel * 100).toInt()}%"
+                        } else if (audioManager != null) {
+                            val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                            volAcc += deltaFrac * maxVol
+                            if (kotlin.math.abs(volAcc) >= 1f) {
+                                val step = volAcc.toInt()
+                                volAcc -= step
+                                val cur = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                                val next = (cur + step).coerceIn(0, maxVol)
+                                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0)
+                                gestureHudText = "🔊 Volume ${(next * 100) / maxVol}%"
+                            } else {
+                                val cur = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                                gestureHudText = "🔊 Volume ${(cur * 100) / maxVol}%"
+                            }
+                        }
+                    },
+                )
+            }
+            .pointerInput(isLocked) {
+                var startPosMs = 0L
+                var dragDeltaPx = 0f
+                var targetMs = 0L
+                detectHorizontalDragGestures(
+                    onDragStart = {
+                        if (isLocked) return@detectHorizontalDragGestures
+                        startPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                        dragDeltaPx = 0f
+                        targetMs = startPosMs
+                    },
+                    onHorizontalDrag = { _, dragAmount ->
+                        if (isLocked) return@detectHorizontalDragGestures
+                        dragDeltaPx += dragAmount
+                        val dur = exoPlayer.duration.coerceAtLeast(totalTimeMs).coerceAtLeast(1L)
+                        // Full screen width swipe = ~90 seconds seek (smooth & precise)
+                        val deltaMs = ((dragDeltaPx / size.width.coerceAtLeast(400)) * 90_000f).toLong()
+                        targetMs = (startPosMs + deltaMs).coerceIn(0L, dur)
+                        val diffSec = (targetMs - startPosMs) / 1000L
+                        val arrow = if (diffSec >= 0) "⏩" else "⏪"
+                        val sign = if (diffSec >= 0) "+" else ""
+                        gestureHudText = "$arrow ${formatAndroidMs(targetMs)} ($sign${diffSec}s)"
+                    },
+                    onDragEnd = {
+                        if (isLocked) return@detectHorizontalDragGestures
+                        if (kotlin.math.abs(dragDeltaPx) > 12f) {
+                            exoPlayer.seekTo(targetMs)
+                            currentTimeMs = targetMs
                         }
                     },
                 )
@@ -478,6 +647,18 @@ fun AndroidInbuiltPlayerScreen(
                     view.resizeMode = resizeMode.mode
                 }
                 view.subtitleView?.setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, subtitleSizeSp)
+                val fg = if (subtitleYellow) android.graphics.Color.YELLOW else android.graphics.Color.WHITE
+                val bg = if (subtitleBgBox) android.graphics.Color.argb(170, 0, 0, 0) else android.graphics.Color.TRANSPARENT
+                view.subtitleView?.setStyle(
+                    CaptionStyleCompat(
+                        fg,
+                        bg,
+                        android.graphics.Color.TRANSPARENT,
+                        CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
+                        android.graphics.Color.BLACK,
+                        null,
+                    )
+                )
             },
             modifier = Modifier.fillMaxSize(),
         )
@@ -487,6 +668,21 @@ fun AndroidInbuiltPlayerScreen(
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.align(Alignment.Center),
             )
+        }
+
+        gestureHudText?.let { hud ->
+            Surface(
+                color = Color(0xCC14161F),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.align(Alignment.Center),
+            ) {
+                Text(
+                    text = hud,
+                    color = Color.White,
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                )
+            }
         }
 
         if (playerError != null) {
@@ -601,6 +797,23 @@ fun AndroidInbuiltPlayerScreen(
                                 text = "Audio/Sub",
                                 onClick = { activeDialog = AndroidPlayerDialog.Tracks },
                             )
+                            PlayerChipButton(
+                                text = "⬇",
+                                onClick = { launchExternalDownloadManager(context, currentTitle, activeLink) },
+                            )
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && activity != null) {
+                                PlayerChipButton(
+                                    text = "PiP",
+                                    onClick = {
+                                        runCatching {
+                                            val params = PictureInPictureParams.Builder()
+                                                .setAspectRatio(Rational(16, 9))
+                                                .build()
+                                            activity.enterPictureInPictureMode(params)
+                                        }
+                                    },
+                                )
+                            }
                             PlayerChipButton(
                                 text = "Lock",
                                 onClick = { isLocked = true },
@@ -801,7 +1014,7 @@ fun AndroidInbuiltPlayerScreen(
                                         activeDialog = AndroidPlayerDialog.None
                                     },
                             ) {
-                                Column(modifier = Modifier.padding(12.dp)) {
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text(
                                         text = link.name.ifBlank { link.source },
                                         style = MaterialTheme.typography.titleSmall,
@@ -814,6 +1027,20 @@ fun AndroidInbuiltPlayerScreen(
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                     )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                launchExternalDownloadManager(context, currentTitle, link)
+                                            },
+                                        ) { Text("⬇ Download") }
+                                        OutlinedButton(
+                                            onClick = {
+                                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                cm?.setPrimaryClip(ClipData.newPlainText("Stream URL", link.url))
+                                                gestureHudText = "Link copied"
+                                            },
+                                        ) { Text("Copy URL") }
+                                    }
                                 }
                             }
                         }
@@ -854,6 +1081,17 @@ fun AndroidInbuiltPlayerScreen(
                                         label = { Text(track.label) },
                                     )
                                 }
+                            }
+                        }
+
+                        Text("Audio Boost", style = MaterialTheme.typography.labelLarge)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("100%" to 0, "125%" to 4, "150%" to 8, "200%" to 12).forEach { (label, db) ->
+                                FilterChip(
+                                    selected = audioBoostDb == db,
+                                    onClick = { audioBoostDb = db },
+                                    label = { Text(label) },
+                                )
                             }
                         }
 
@@ -925,6 +1163,101 @@ fun AndroidInbuiltPlayerScreen(
                                 )
                             }
                         }
+
+                        Text("Subtitle Style", style = MaterialTheme.typography.labelLarge)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = !subtitleYellow,
+                                onClick = { subtitleYellow = false },
+                                label = { Text("White") },
+                            )
+                            FilterChip(
+                                selected = subtitleYellow,
+                                onClick = { subtitleYellow = true },
+                                label = { Text("Yellow") },
+                            )
+                            FilterChip(
+                                selected = subtitleBgBox,
+                                onClick = { subtitleBgBox = !subtitleBgBox },
+                                label = { Text("Background Box") },
+                            )
+                        }
+
+                        Text(
+                            text = String.format("Subtitle Timing Sync (%+.1fs)", subtitleOffsetMs / 1000.0),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { subtitleOffsetMs = (subtitleOffsetMs - 500L).coerceIn(-30_000L, 30_000L) }) {
+                                Text("-0.5s")
+                            }
+                            OutlinedButton(onClick = { subtitleOffsetMs = 0L }) {
+                                Text("Reset")
+                            }
+                            OutlinedButton(onClick = { subtitleOffsetMs = (subtitleOffsetMs + 500L).coerceIn(-30_000L, 30_000L) }) {
+                                Text("+0.5s")
+                            }
+                        }
+
+                        var subQuery by remember { mutableStateOf(request.seriesName ?: currentTitle) }
+                        var onlineSubs by remember { mutableStateOf<List<SubtitleFile>>(emptyList()) }
+                        var searchingSubs by remember { mutableStateOf(false) }
+                        var subSearchMsg by remember { mutableStateOf<String?>(null) }
+
+                        Text("Download Subtitles from Internet (.srt)", style = MaterialTheme.typography.labelLarge)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedTextField(
+                                value = subQuery,
+                                onValueChange = { subQuery = it },
+                                singleLine = true,
+                                placeholder = { Text("Movie / series name...") },
+                                modifier = Modifier.weight(1f),
+                            )
+                            OutlinedButton(
+                                enabled = !searchingSubs && subQuery.isNotBlank(),
+                                onClick = {
+                                    searchingSubs = true
+                                    subSearchMsg = null
+                                    scope.launch {
+                                        val found = searchOnlineSubtitlesAndroid(subQuery.trim())
+                                        onlineSubs = found
+                                        searchingSubs = false
+                                        if (found.isEmpty()) {
+                                            subSearchMsg = "No online subtitles found"
+                                        }
+                                    }
+                                },
+                            ) {
+                                Text(if (searchingSubs) "..." else "Search")
+                            }
+                        }
+                        subSearchMsg?.let { msg ->
+                            Text(msg, style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (onlineSubs.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                onlineSubs.take(12).forEach { sub ->
+                                    FilterChip(
+                                        selected = activeSubtitle?.url == sub.url,
+                                        onClick = {
+                                            if (currentSubtitles.none { it.url == sub.url }) {
+                                                currentSubtitles = currentSubtitles + sub
+                                            }
+                                            activeSubtitle = sub
+                                            activeDialog = AndroidPlayerDialog.None
+                                        },
+                                        label = { Text(sub.lang) },
+                                    )
+                                }
+                            }
+                        }
                     }
                 },
                 confirmButton = {
@@ -936,22 +1269,44 @@ fun AndroidInbuiltPlayerScreen(
         AndroidPlayerDialog.Speed -> {
             AlertDialog(
                 onDismissRequest = { activeDialog = AndroidPlayerDialog.None },
-                title = { Text("Playback Speed") },
+                title = { Text("Speed & Sleep Timer") },
                 text = {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { spd ->
-                            FilterChip(
-                                selected = playbackSpeed == spd,
-                                onClick = {
-                                    playbackSpeed = spd
-                                    exoPlayer.playbackParameters = PlaybackParameters(spd)
-                                    activeDialog = AndroidPlayerDialog.None
-                                },
-                                label = { Text("${spd}x") },
-                            )
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text("Playback Speed", style = MaterialTheme.typography.labelLarge)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { spd ->
+                                FilterChip(
+                                    selected = playbackSpeed == spd,
+                                    onClick = {
+                                        playbackSpeed = spd
+                                        exoPlayer.playbackParameters = PlaybackParameters(spd)
+                                    },
+                                    label = { Text("${spd}x") },
+                                )
+                            }
+                        }
+                        Text(
+                            text = if (sleepSecondsLeft > 0) {
+                                "Sleep Timer (${sleepSecondsLeft / 60}m ${sleepSecondsLeft % 60}s left)"
+                            } else {
+                                "Sleep Timer"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            listOf("Off" to 0, "15m" to 15, "30m" to 30, "60m" to 60).forEach { (label, mins) ->
+                                FilterChip(
+                                    selected = sleepTimerMinutes == mins,
+                                    onClick = { sleepTimerMinutes = mins },
+                                    label = { Text(label) },
+                                )
+                            }
                         }
                     }
                 },
@@ -964,27 +1319,53 @@ fun AndroidInbuiltPlayerScreen(
         AndroidPlayerDialog.Episodes -> {
             AlertDialog(
                 onDismissRequest = { activeDialog = AndroidPlayerDialog.None },
-                title = { Text("Episodes") },
+                title = { Text("Episodes (${request.episodes.size})") },
                 text = {
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        itemsIndexed(request.episodes) { idx, ep ->
-                            val selected = idx == currentEpIndex
-                            Surface(
-                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { switchToEpisode(idx) },
+                    val seasons = request.episodes.mapNotNull { it.season }.distinct().sorted()
+                    val currentSeason = request.episodes.getOrNull(currentEpIndex)?.season ?: seasons.firstOrNull()
+                    var selectedSeason by remember(request.episodes, currentEpIndex) { mutableStateOf(currentSeason) }
+                    val visibleEpisodes = if (seasons.size > 1 && selectedSeason != null) {
+                        request.episodes.filter { it.season == selectedSeason }
+                    } else {
+                        request.episodes
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (seasons.size > 1) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Text(
-                                    text = buildString {
-                                        ep.season?.let { append("S$it ") }
-                                        append("E${ep.episode ?: (idx + 1)}")
-                                        ep.name?.takeIf { it.isNotBlank() }?.let { append(" — $it") }
-                                    },
-                                    modifier = Modifier.padding(12.dp),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
+                                seasons.forEach { s ->
+                                    FilterChip(
+                                        selected = selectedSeason == s,
+                                        onClick = { selectedSeason = s },
+                                        label = { Text("S$s") },
+                                    )
+                                }
+                            }
+                        }
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            itemsIndexed(visibleEpisodes) { _, ep ->
+                                val realIdx = request.episodes.indexOf(ep)
+                                val selected = realIdx == currentEpIndex
+                                Surface(
+                                    color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { switchToEpisode(realIdx) },
+                                ) {
+                                    Text(
+                                        text = buildString {
+                                            if (selected) append("▶ ")
+                                            ep.season?.let { append("S$it ") }
+                                            append("E${ep.episode ?: (realIdx + 1)}")
+                                            ep.name?.takeIf { it.isNotBlank() }?.let { append(" — $it") }
+                                        },
+                                        modifier = Modifier.padding(12.dp),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                }
                             }
                         }
                     }
@@ -1026,5 +1407,119 @@ private fun formatAndroidMs(ms: Long): String {
         String.format("%d:%02d:%02d", hrs, mins, secs)
     } else {
         String.format("%02d:%02d", mins, secs)
+    }
+}
+
+private suspend fun searchOnlineSubtitlesAndroid(query: String): List<SubtitleFile> =
+    withContext(Dispatchers.IO) {
+        val json = Json { ignoreUnknownKeys = true }
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val types = listOf("movie", "series")
+        for (mediaType in types) {
+            val catalogUrl = "https://v3-cinemeta.strem.io/catalog/$mediaType/top/search=$encoded.json"
+            val imdbId = runCatching {
+                val req = Request.Builder().url(catalogUrl).build()
+                AndroidNetworkConfig.sharedOkHttpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@runCatching null
+                    val obj = json.parseToJsonElement(resp.body.string()).jsonObject
+                    val metas = obj["metas"]?.jsonArray ?: return@runCatching null
+                    metas.firstOrNull()?.jsonObject?.get("imdb_id")?.jsonPrimitive?.content
+                }
+            }.getOrNull() ?: continue
+
+            val subUrl = "https://opensubtitles-v3.strem.io/subtitles/$mediaType/$imdbId.json"
+            val subs = runCatching {
+                val req = Request.Builder().url(subUrl).build()
+                AndroidNetworkConfig.sharedOkHttpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@runCatching emptyList()
+                    val obj = json.parseToJsonElement(resp.body.string()).jsonObject
+                    val arr = obj["subtitles"]?.jsonArray ?: return@runCatching emptyList()
+                    arr.mapNotNull { el ->
+                        val item = el.jsonObject
+                        val url = item["url"]?.jsonPrimitive?.content ?: return@mapNotNull null
+                        val lang = item["lang"]?.jsonPrimitive?.content ?: "Sub"
+                        SubtitleFile(lang = lang.uppercase(), url = url)
+                    }
+                }
+            }.getOrDefault(emptyList())
+
+            if (subs.isNotEmpty()) return@withContext subs
+        }
+        emptyList()
+    }
+
+private suspend fun buildShiftedSubtitleUri(
+    context: Context,
+    subUrl: String,
+    offsetMs: Long,
+): Uri? = withContext(Dispatchers.IO) {
+    runCatching {
+        val rawText = when {
+            subUrl.startsWith("http", ignoreCase = true) -> {
+                val req = Request.Builder().url(subUrl).build()
+                AndroidNetworkConfig.sharedOkHttpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@runCatching null
+                    resp.body.string()
+                }
+            }
+            subUrl.startsWith("content://", ignoreCase = true) -> {
+                context.contentResolver.openInputStream(Uri.parse(subUrl))?.bufferedReader()?.use { it.readText() }
+                    ?: return@runCatching null
+            }
+            else -> File(subUrl).takeIf { it.isFile }?.readText() ?: return@runCatching null
+        }
+
+        val regex = Regex("""(\d{2}):(\d{2}):(\d{2})([,.])(\d{3})""")
+        val shifted = regex.replace(rawText) { match ->
+            val h = match.groupValues[1].toLong()
+            val m = match.groupValues[2].toLong()
+            val s = match.groupValues[3].toLong()
+            val sep = match.groupValues[4]
+            val ms = match.groupValues[5].toLong()
+            val total = (h * 3_600_000L + m * 60_000L + s * 1_000L + ms + offsetMs).coerceAtLeast(0L)
+            val nh = total / 3_600_000L
+            val nm = (total % 3_600_000L) / 60_000L
+            val ns = (total % 60_000L) / 1_000L
+            val nms = total % 1_000L
+            String.format("%02d:%02d:%02d%s%03d", nh, nm, ns, sep, nms)
+        }
+        val outFile = File(context.cacheDir, "shifted_sub.srt")
+        outFile.writeText(shifted)
+        Uri.fromFile(outFile)
+    }.getOrNull()
+}
+
+private fun launchExternalDownloadManager(
+    context: Context,
+    title: String,
+    link: ExtractorLink,
+) {
+    val safeName = title.replace(Regex("""[\\/:*?"<>|]"""), "_").take(80)
+    val mime = when {
+        link.isM3u8 -> "application/x-mpegURL"
+        link.isDash -> "application/dash+xml"
+        else -> "video/*"
+    }
+    val headersBundle = android.os.Bundle().apply {
+        if (link.referer.isNotBlank()) putString("Referer", link.referer)
+        link.headers.forEach { (k, v) -> putString(k, v) }
+    }
+    val intent = Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(Uri.parse(link.url), mime)
+        putExtra("title", safeName)
+        putExtra("android.media.intent.extra.HTTP_HEADERS", headersBundle)
+        putExtra("headers", headersBundle)
+        putExtra("extra_filename", safeName)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching {
+        context.startActivity(Intent.createChooser(intent, "Download / Open with (1DM, ADM, VLC...)"))
+    }.onFailure {
+        runCatching {
+            val fallback = Intent(Intent.ACTION_VIEW, Uri.parse(link.url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(fallback)
+        }
     }
 }

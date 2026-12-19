@@ -1,7 +1,11 @@
 package com.lagradost.micareel
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -30,6 +34,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -66,6 +72,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
@@ -76,6 +83,7 @@ import com.lagradost.cloudstream3.MovieLoadResponse
 import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.TvSeriesLoadResponse
+import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream4.rememberAppSettings
 import com.lagradost.cloudstream4.theme.CloudStreamThemeMode
@@ -153,9 +161,28 @@ fun MicaReelAndroidRoot(
     }
 
     var currentTab by remember { mutableStateOf(AndroidTab.Home) }
+    var homeRefreshNonce by remember { mutableIntStateOf(0) }
     var showSourcePicker by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    var showDonateDialog by remember { mutableStateOf(false) }
     var showAddRepoDialog by remember { mutableStateOf(false) }
+    var startupUpdateBanner by remember { mutableStateOf<AndroidUpdateInfo?>(null) }
+
+    LaunchedEffect(Unit) {
+        val prefs = AndroidNetworkConfig.preferences(context)
+        val lastShown = prefs.getLong("android_donate_last_shown", 0L)
+        val sevenDaysMs = 7L * 24L * 60L * 60L * 1000L
+        if (System.currentTimeMillis() - lastShown >= sevenDaysMs) {
+            showDonateDialog = true
+            prefs.edit().putLong("android_donate_last_shown", System.currentTimeMillis()).apply()
+        }
+        AndroidUpdater.checkForUpdate().getOrNull()?.let { info ->
+            val currentTag = "v${BuildConfig.VERSION_NAME}"
+            if (!info.versionTag.equals(currentTag, ignoreCase = true)) {
+                startupUpdateBanner = info
+            }
+        }
+    }
 
     var selectedPreview by remember { mutableStateOf<Pair<SearchResponse, AndroidSource>?>(null) }
     var pendingStreamChoice by remember { mutableStateOf<PendingAndroidStreamChoice?>(null) }
@@ -191,7 +218,7 @@ fun MicaReelAndroidRoot(
                     isExtracting = false
                     if (extracted.links.isEmpty()) {
                         extractionMessage = "No playable streams found for $title"
-                    } else if (extracted.links.size == 1) {
+                    } else {
                         val link = extracted.links.first()
                         activePlayerRequest = AndroidPlayerRequest(
                             title = title,
@@ -204,16 +231,6 @@ fun MicaReelAndroidRoot(
                             currentEpisodeIndex = epIndex,
                             source = source,
                             mediaItem = item,
-                        )
-                    } else {
-                        pendingStreamChoice = PendingAndroidStreamChoice(
-                            title = title,
-                            links = extracted.links,
-                            subtitles = extracted.subtitles,
-                            episodes = episodes,
-                            epIndex = epIndex,
-                            mediaItem = item,
-                            source = source,
                         )
                     }
                 }
@@ -247,6 +264,11 @@ fun MicaReelAndroidRoot(
                     }
                 },
                 actions = {
+                    if (currentTab == AndroidTab.Home) {
+                        TextButton(onClick = { homeRefreshNonce++ }) {
+                            Text("↻", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
+                        }
+                    }
                     TextButton(onClick = { showSettings = true }) {
                         Text("Settings")
                     }
@@ -272,12 +294,47 @@ fun MicaReelAndroidRoot(
                 .padding(innerPadding),
         ) {
             when (currentTab) {
-                AndroidTab.Home -> AndroidHomeScreen(
-                    source = activeSource,
-                    mediaRepo = mediaRepo,
-                    libraryState = libraryState,
-                    onItemClick = { item, src -> selectedPreview = item to src },
-                )
+                AndroidTab.Home -> Column(modifier = Modifier.fillMaxSize()) {
+                    startupUpdateBanner?.let { info ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "Update available: ${info.versionTag}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(onClick = {
+                                    startupUpdateBanner = null
+                                    showSettings = true
+                                }) {
+                                    Text("Install")
+                                }
+                                TextButton(onClick = { startupUpdateBanner = null }) {
+                                    Text("✕")
+                                }
+                            }
+                        }
+                    }
+                    AndroidHomeScreen(
+                        source = activeSource,
+                        sources = sources,
+                        onSelectSource = { activeSource = it },
+                        refreshNonce = homeRefreshNonce,
+                        mediaRepo = mediaRepo,
+                        libraryState = libraryState,
+                        onItemClick = { item, src -> selectedPreview = item to src },
+                    )
+                }
 
                 AndroidTab.Search -> AndroidSearchScreen(
                     sources = sources,
@@ -370,7 +427,7 @@ fun MicaReelAndroidRoot(
                                     )
                                 },
                         ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(link.name.ifBlank { link.source }, style = MaterialTheme.typography.titleSmall)
                                 Text(
                                     text = buildString {
@@ -380,6 +437,24 @@ fun MicaReelAndroidRoot(
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                 )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                            cm?.setPrimaryClip(ClipData.newPlainText("Stream URL", link.url))
+                                        },
+                                    ) { Text("Copy URL") }
+                                    OutlinedButton(
+                                        onClick = {
+                                            pendingStreamChoice = null
+                                            val extIntent = Intent(Intent.ACTION_VIEW).apply {
+                                                setDataAndType(Uri.parse(link.url), "video/*")
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            }
+                                            runCatching { context.startActivity(Intent.createChooser(extIntent, "Open with")) }
+                                        },
+                                    ) { Text("External") }
+                                }
                             }
                         }
                     }
@@ -428,10 +503,12 @@ fun MicaReelAndroidRoot(
     if (showSettings) {
         var currentDoh by remember { mutableStateOf(AndroidNetworkConfig.currentProvider()) }
         var updateStatus by remember { mutableStateOf<String?>(null) }
-        var updateUrl by remember { mutableStateOf<String?>(null) }
+        var availableUpdate by remember { mutableStateOf<AndroidUpdateInfo?>(null) }
         var checkingUpdate by remember { mutableStateOf(false) }
+        var downloadingUpdate by remember { mutableStateOf(false) }
+        var downloadPct by remember { mutableIntStateOf(0) }
         AlertDialog(
-            onDismissRequest = { showSettings = false },
+            onDismissRequest = { if (!downloadingUpdate) showSettings = false },
             title = { Text("MicaReel Settings") },
             text = {
                 Column(
@@ -469,52 +546,113 @@ fun MicaReelAndroidRoot(
                     Text("App Updates", style = MaterialTheme.typography.labelLarge)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedButton(
-                            enabled = !checkingUpdate,
+                            enabled = !checkingUpdate && !downloadingUpdate,
                             onClick = {
                                 checkingUpdate = true
-                                updateStatus = "Checking..."
-                                scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                                    runCatching {
-                                        val req = okhttp3.Request.Builder()
-                                            .url("https://api.github.com/repos/micareel/micareel/releases/latest")
-                                            .header("Accept", "application/vnd.github+json")
-                                            .build()
-                                        AndroidNetworkConfig.sharedOkHttpClient.newCall(req).execute().use { resp ->
-                                            val body = resp.body.string()
-                                            val jsonObj = kotlinx.serialization.json.Json.parseToJsonElement(body)
-                                                as kotlinx.serialization.json.JsonObject
-                                            val tag = jsonObj["tag_name"]?.toString()?.trim('"') ?: "latest"
-                                            val htmlUrl = jsonObj["html_url"]?.toString()?.trim('"')
-                                            tag to htmlUrl
+                                updateStatus = "Checking GitHub Releases..."
+                                scope.launch {
+                                    AndroidUpdater.checkForUpdate()
+                                        .onSuccess { info ->
+                                            availableUpdate = info
+                                            updateStatus = if (info != null) {
+                                                "Update available: ${info.versionTag} (${info.apkName})"
+                                            } else {
+                                                "No Android APK found in latest release"
+                                            }
+                                            checkingUpdate = false
                                         }
-                                    }.onSuccess { (tag, url) ->
-                                        updateStatus = "Latest release: $tag"
-                                        updateUrl = url
-                                        checkingUpdate = false
-                                    }.onFailure {
-                                        updateStatus = "Could not check updates"
-                                        checkingUpdate = false
-                                    }
+                                        .onFailure { err ->
+                                            updateStatus = err.message ?: "Could not check updates"
+                                            checkingUpdate = false
+                                        }
                                 }
                             },
                         ) {
                             Text(if (checkingUpdate) "Checking..." else "Check for Updates")
                         }
-                        updateUrl?.let { url ->
-                            TextButton(onClick = {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                            }) {
-                                Text("Open")
+                        availableUpdate?.let { info ->
+                            Button(
+                                enabled = !downloadingUpdate,
+                                onClick = {
+                                    downloadingUpdate = true
+                                    downloadPct = 0
+                                    updateStatus = "Downloading ${info.apkName}..."
+                                    scope.launch {
+                                        AndroidUpdater.downloadAndInstallApk(context, info) { pct ->
+                                            downloadPct = pct
+                                            updateStatus = "Downloading ${info.apkName}... $pct%"
+                                        }.onSuccess {
+                                            updateStatus = "Opening installer..."
+                                        }.onFailure { err ->
+                                            updateStatus = err.message ?: "Download failed"
+                                        }
+                                        downloadingUpdate = false
+                                    }
+                                },
+                            ) {
+                                Text(if (downloadingUpdate) "$downloadPct%" else "Install")
                             }
                         }
+                    }
+                    if (downloadingUpdate) {
+                        LinearProgressIndicator(
+                            progress = { downloadPct / 100f },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
                     updateStatus?.let { st ->
                         Text(st, style = MaterialTheme.typography.bodySmall)
                     }
+
+                    Text("Support MicaReel", style = MaterialTheme.typography.labelLarge)
+                    Button(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW, Uri.parse("https://buymeacoffee.com/bughimer"))
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("♥ Buy Me a Coffee")
+                    }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showSettings = false }) { Text("Done") }
+                TextButton(enabled = !downloadingUpdate, onClick = { showSettings = false }) { Text("Done") }
+            },
+        )
+    }
+
+    if (showDonateDialog) {
+        AlertDialog(
+            onDismissRequest = { showDonateDialog = false },
+            title = { Text("♥ Support MicaReel") },
+            text = {
+                Text(
+                    "MicaReel is completely free & open-source with zero ads. If you enjoy using it on Android & Windows, consider buying a coffee to support development!",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDonateDialog = false
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse("https://buymeacoffee.com/bughimer"))
+                            )
+                        }
+                    },
+                ) {
+                    Text("☕ Buy Me a Coffee")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDonateDialog = false }) {
+                    Text("Maybe Later")
+                }
             },
         )
     }
@@ -577,25 +715,45 @@ fun MicaReelAndroidRoot(
 @Composable
 private fun AndroidHomeScreen(
     source: AndroidSource,
+    sources: List<AndroidSource>,
+    onSelectSource: (AndroidSource) -> Unit,
+    refreshNonce: Int,
     mediaRepo: AndroidMediaRepository,
     libraryState: AndroidLibraryState,
     onItemClick: (SearchResponse, AndroidSource) -> Unit,
 ) {
     var rows by remember(source) { mutableStateOf<List<HomePageList>>(emptyList()) }
+    var categories by remember(source) { mutableStateOf<List<String>>(emptyList()) }
+    var selectedCategory by remember(source) { mutableStateOf<String?>(null) }
+    var categoryItems by remember(source, selectedCategory) { mutableStateOf<List<SearchResponse>>(emptyList()) }
+    var categoryPage by remember(source, selectedCategory) { mutableIntStateOf(1) }
+    var categoryLoading by remember(source, selectedCategory) { mutableStateOf(false) }
     var loading by remember(source) { mutableStateOf(true) }
+    var loadingMore by remember(source) { mutableStateOf(false) }
+    var loadingSectionName by remember(source) { mutableStateOf<String?>(null) }
+    val sectionPages = remember(source) { androidx.compose.runtime.mutableStateMapOf<String, Int>() }
+    var currentPage by remember(source) { mutableIntStateOf(1) }
     var errorMsg by remember(source) { mutableStateOf<String?>(null) }
+    val homeScope = rememberCoroutineScope()
 
-    LaunchedEffect(source) {
+    LaunchedEffect(source, refreshNonce) {
         loading = true
+        currentPage = 1
         errorMsg = null
-        val cached = mediaRepo.getDiskCachedHomeRows(source)
+        val cached = if (refreshNonce == 0) mediaRepo.getDiskCachedHomeRows(source) else null
         if (!cached.isNullOrEmpty()) {
             rows = cached
             loading = false
         }
-        runCatching { mediaRepo.loadHome(source, forceRefresh = cached != null) }
+        categories = mediaRepo.getAvailableCategories(source)
+        runCatching { mediaRepo.loadHome(source, forceRefresh = refreshNonce > 0 || cached != null, page = 1) }
             .onSuccess { fresh ->
-                if (fresh.isNotEmpty()) rows = fresh
+                if (fresh.isNotEmpty()) {
+                    rows = fresh
+                    if (categories.isEmpty()) {
+                        categories = fresh.map { it.name }.distinct()
+                    }
+                }
                 loading = false
             }
             .onFailure { err ->
@@ -604,35 +762,146 @@ private fun AndroidHomeScreen(
             }
     }
 
-    if (loading && rows.isEmpty()) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator()
+    LaunchedEffect(source, selectedCategory) {
+        val cat = selectedCategory ?: return@LaunchedEffect
+        categoryLoading = true
+        categoryPage = 1
+        val loaded = mediaRepo.loadSectionPage(source, cat, 1)
+        categoryItems = loaded.ifEmpty {
+            rows.firstOrNull { it.name.equals(cat, ignoreCase = true) }?.list.orEmpty()
         }
-        return
+        categoryLoading = false
     }
 
-    if (errorMsg != null && rows.isEmpty()) {
-        Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-            Text(errorMsg.orEmpty(), color = MaterialTheme.colorScheme.error)
+    Column(modifier = Modifier.fillMaxSize()) {
+        if (sources.size > 1) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(sources) { src ->
+                    FilterChip(
+                        selected = src.id == source.id,
+                        onClick = { onSelectSource(src) },
+                        label = { Text(src.displayName, maxLines = 1) },
+                    )
+                }
+            }
         }
-        return
-    }
 
-    if (!loading && rows.isEmpty()) {
-        Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-            Text(
-                text = "No home rows returned by ${source.displayName}. Try Search or switch provider.",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        if (categories.isNotEmpty()) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                item {
+                    FilterChip(
+                        selected = selectedCategory == null,
+                        onClick = { selectedCategory = null },
+                        label = { Text("All") },
+                    )
+                }
+                items(categories) { cat ->
+                    FilterChip(
+                        selected = selectedCategory == cat,
+                        onClick = { selectedCategory = if (selectedCategory == cat) null else cat },
+                        label = { Text(cat, maxLines = 1) },
+                    )
+                }
+            }
         }
-        return
-    }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
-    ) {
+        val activeCat = selectedCategory
+        if (activeCat != null) {
+            if (categoryLoading && categoryItems.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+            } else if (categoryItems.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                    Text("No items found in $activeCat", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 110.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    items(categoryItems) { item ->
+                        PosterCard(
+                            title = item.name,
+                            posterUrl = item.posterUrl,
+                            onClick = { onItemClick(item, source) },
+                        )
+                    }
+                    item {
+                        Card(
+                            shape = RoundedCornerShape(10.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(2f / 3f)
+                                .clickable(enabled = !categoryLoading) {
+                                    val nextPage = categoryPage + 1
+                                    categoryLoading = true
+                                    homeScope.launch {
+                                        val more = mediaRepo.loadSectionPage(source, activeCat, nextPage)
+                                        if (more.isNotEmpty()) {
+                                            categoryPage = nextPage
+                                            categoryItems = (categoryItems + more).distinctBy { it.url }
+                                        }
+                                        categoryLoading = false
+                                    }
+                                },
+                        ) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                if (categoryLoading) {
+                                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text("+", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
+                                        Text("Load More", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return@Column
+        }
+
+        if (loading && rows.isEmpty()) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
+            }
+            return@Column
+        }
+
+        if (errorMsg != null && rows.isEmpty()) {
+            Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                Text(errorMsg.orEmpty(), color = MaterialTheme.colorScheme.error)
+            }
+            return@Column
+        }
+
+        if (!loading && rows.isEmpty()) {
+            Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                Text(
+                    text = "No home rows returned by ${source.displayName}. Try Search or switch provider.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            return@Column
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
         val featured = rows.firstOrNull()?.list?.firstOrNull()
         if (featured != null) {
             item {
@@ -713,13 +982,48 @@ private fun AndroidHomeScreen(
         }
 
         items(rows) { section ->
+            val secPage = sectionPages[section.name] ?: 1
+            val isSecLoading = loadingSectionName == section.name
+            fun loadMoreForSection() {
+                if (isSecLoading) return
+                val nextPage = secPage + 1
+                loadingSectionName = section.name
+                homeScope.launch {
+                    runCatching { mediaRepo.loadSectionPage(source, section.name, nextPage) }
+                        .onSuccess { moreItems ->
+                            if (moreItems.isNotEmpty()) {
+                                sectionPages[section.name] = nextPage
+                                rows = rows.map { existing ->
+                                    if (existing.name == section.name) {
+                                        HomePageList(existing.name, (existing.list + moreItems).distinctBy { it.url })
+                                    } else {
+                                        existing
+                                    }
+                                }
+                            }
+                        }
+                    loadingSectionName = null
+                }
+            }
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = section.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = section.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        enabled = !isSecLoading,
+                        onClick = { loadMoreForSection() },
+                    ) {
+                        Text(if (isSecLoading) "Loading..." else "Load More →")
+                    }
+                }
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -731,9 +1035,70 @@ private fun AndroidHomeScreen(
                             onClick = { onItemClick(item, source) },
                         )
                     }
+                    item {
+                        Card(
+                            shape = RoundedCornerShape(10.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                            modifier = Modifier
+                                .width(120.dp)
+                                .aspectRatio(2f / 3f)
+                                .clickable(enabled = !isSecLoading) { loadMoreForSection() },
+                        ) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                if (isSecLoading) {
+                                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text("+", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
+                                        Text("Load More", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
+        if (rows.isNotEmpty()) {
+            item {
+                Box(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    OutlinedButton(
+                        enabled = !loadingMore,
+                        onClick = {
+                            val nextPage = currentPage + 1
+                            loadingMore = true
+                            homeScope.launch {
+                                runCatching { mediaRepo.loadHome(source, forceRefresh = true, page = nextPage) }
+                                    .onSuccess { more ->
+                                        if (more.isNotEmpty()) {
+                                            currentPage = nextPage
+                                            val merged = rows.toMutableList()
+                                            more.forEach { newRow ->
+                                                val idx = merged.indexOfFirst { it.name.equals(newRow.name, ignoreCase = true) }
+                                                if (idx >= 0) {
+                                                    val combined = (merged[idx].list + newRow.list).distinctBy { it.url }
+                                                    merged[idx] = HomePageList(merged[idx].name, combined)
+                                                } else {
+                                                    merged.add(newRow)
+                                                }
+                                            }
+                                            rows = merged
+                                        }
+                                    }
+                                loadingMore = false
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(if (loadingMore) "Loading page ${currentPage + 1}..." else "Load More")
+                    }
+                }
+            }
+        }
+    }
     }
 }
 
@@ -772,6 +1137,16 @@ private fun AndroidSearchScreen(
                 onValueChange = { query = it },
                 placeholder = { Text("Search movies, series, anime...") },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { submittedQuery = query.trim() }),
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        TextButton(onClick = {
+                            query = ""
+                            submittedQuery = ""
+                        }) { Text("✕") }
+                    }
+                },
                 modifier = Modifier.weight(1f),
             )
             Button(onClick = { submittedQuery = query.trim() }) {
@@ -779,8 +1154,26 @@ private fun AndroidSearchScreen(
             }
         }
 
+        var filterIdx by remember { mutableIntStateOf(0) }
+        val filters = listOf("All", "Movies", "Series")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            filters.forEachIndexed { idx, label ->
+                FilterChip(
+                    selected = filterIdx == idx,
+                    onClick = { filterIdx = idx },
+                    label = { Text(label) },
+                )
+            }
+        }
+
         if (searching && results.isEmpty()) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
+
+        val filteredResults = when (filterIdx) {
+            1 -> results.filter { it.item.type == TvType.Movie }
+            2 -> results.filter { it.item.type != TvType.Movie }
+            else -> results
         }
 
         LazyVerticalGrid(
@@ -788,7 +1181,7 @@ private fun AndroidSearchScreen(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            items(results) { tagged ->
+            items(filteredResults) { tagged ->
                 PosterCard(
                     title = tagged.item.name,
                     posterUrl = tagged.item.posterUrl,
@@ -1050,106 +1443,331 @@ private fun AndroidDetailsDialog(
     onPlayEpisode: (title: String, ep: Episode, allEps: List<Episode>, index: Int) -> Unit,
 ) {
     var details by remember(item, source) { mutableStateOf<LoadResponse?>(null) }
+    var detailsError by remember(item, source) { mutableStateOf<String?>(null) }
+    var retryNonce by remember(item, source) { mutableIntStateOf(0) }
     var loading by remember(item, source) { mutableStateOf(true) }
     val libState by libraryStore.state.collectAsState()
     val inWatchlist = libState.collections["Watchlist"]?.any { it.url == item.url } == true
     val inFavorites = libState.collections["Favorites"]?.any { it.url == item.url } == true
 
-    LaunchedEffect(item, source) {
+    LaunchedEffect(item, source, retryNonce) {
         loading = true
-        details = runCatching { mediaRepo.loadDetails(source, item.url) }.getOrNull()
-        loading = false
+        detailsError = null
+        runCatching { mediaRepo.loadDetails(source, item.url) }
+            .onSuccess { loaded ->
+                details = loaded
+                if (loaded is MovieLoadResponse) {
+                    loading = false
+                    onPlayMovie(loaded.name, loaded.dataUrl)
+                    return@onSuccess
+                }
+                if (loaded == null) {
+                    detailsError = "Could not load details from ${source.displayName}. Tap Retry or switch source."
+                }
+                loading = false
+            }
+            .onFailure { err ->
+                details = null
+                detailsError = err.message ?: "Failed to load details"
+                loading = false
+            }
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(details?.name ?: item.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-        text = {
-            if (loading) {
-                Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
+    BackHandler(onBack = onDismiss)
+
+    val loaded = details
+    val backdropUrl = loaded?.backgroundPosterUrl?.takeIf { it.isNotBlank() }
+        ?: loaded?.posterUrl?.takeIf { it.isNotBlank() }
+        ?: item.posterUrl
+
+    Surface(
+        color = MaterialTheme.colorScheme.background,
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            // Hero Backdrop Banner
+            Box(modifier = Modifier.fillMaxWidth().height(250.dp)) {
+                if (!backdropUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = backdropUrl,
+                        contentDescription = loaded?.name ?: item.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
                 }
-            } else {
-                val loaded = details
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(Color(0x66000000), Color(0x33000000), MaterialTheme.colorScheme.background),
+                            )
+                        ),
+                )
+                Surface(
+                    color = Color(0xB314161F),
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(horizontal = 14.dp, vertical = 38.dp)
+                        .clickable(onClick = onDismiss),
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = inWatchlist,
-                            onClick = { libraryStore.toggleBookmark(item, source, "Watchlist") },
-                            label = { Text(if (inWatchlist) "✓ Watchlist" else "+ Watchlist") },
-                        )
-                        FilterChip(
-                            selected = inFavorites,
-                            onClick = { libraryStore.toggleBookmark(item, source, "Favorites") },
-                            label = { Text(if (inFavorites) "♥ Favorited" else "♡ Favorite") },
-                        )
-                    }
+                    Text(
+                        text = "← Back",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    )
+                }
 
-                    loaded?.plot?.takeIf { it.isNotBlank() }?.let { plot ->
-                        Text(plot, style = MaterialTheme.typography.bodySmall)
-                    }
-
-                    when (loaded) {
-                        is MovieLoadResponse -> {
-                            Button(
-                                onClick = { onPlayMovie(loaded.name, loaded.dataUrl) },
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text("▶ Play Movie")
-                            }
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    val thumbUrl = loaded?.posterUrl?.takeIf { it.isNotBlank() } ?: item.posterUrl
+                    if (!thumbUrl.isNullOrBlank()) {
+                        Card(
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.width(86.dp).aspectRatio(2f / 3f),
+                        ) {
+                            AsyncImage(
+                                model = thumbUrl,
+                                contentDescription = loaded?.name ?: item.name,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
                         }
-
-                        is TvSeriesLoadResponse -> {
-                            val eps = loaded.episodes
-                            Text("Episodes (${eps.size})", style = MaterialTheme.typography.titleSmall)
-                            eps.forEachIndexed { idx, ep ->
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = loaded?.name ?: item.name,
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                shape = RoundedCornerShape(6.dp),
+                            ) {
+                                Text(
+                                    text = source.displayName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
+                            }
+                            loaded?.year?.let { yr ->
                                 Surface(
                                     color = MaterialTheme.colorScheme.surfaceVariant,
-                                    shape = RoundedCornerShape(8.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            val epTitle = buildString {
-                                                append(loaded.name)
-                                                ep.season?.let { append(" • S$it") }
-                                                append("E${ep.episode ?: (idx + 1)}")
-                                                ep.name?.takeIf { it.isNotBlank() }?.let { append(" — $it") }
-                                            }
-                                            onPlayEpisode(epTitle, ep, eps, idx)
-                                        },
+                                    shape = RoundedCornerShape(6.dp),
                                 ) {
                                     Text(
-                                        text = buildString {
-                                            ep.season?.let { append("S$it ") }
-                                            append("E${ep.episode ?: (idx + 1)}")
-                                            ep.name?.takeIf { it.isNotBlank() }?.let { append(" — $it") }
-                                        },
-                                        modifier = Modifier.padding(10.dp),
-                                        style = MaterialTheme.typography.bodyMedium,
+                                        text = yr.toString(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                                     )
                                 }
-                            }
-                        }
-
-                        else -> {
-                            Button(
-                                onClick = { onPlayMovie(item.name, item.url) },
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text("▶ Play")
                             }
                         }
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
-        },
-    )
+
+            if (loading) {
+                Box(Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    // Action Row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        when (loaded) {
+                            is MovieLoadResponse -> {
+                                Button(
+                                    onClick = { onPlayMovie(loaded.name, loaded.dataUrl) },
+                                    modifier = Modifier.weight(1f),
+                                ) { Text("▶ Play Movie") }
+                            }
+                            is TvSeriesLoadResponse -> {
+                                val firstEp = loaded.episodes.firstOrNull()
+                                if (firstEp != null) {
+                                    Button(
+                                        onClick = {
+                                            val epTitle = buildString {
+                                                append(loaded.name)
+                                                firstEp.season?.let { append(" • S$it") }
+                                                append("E${firstEp.episode ?: 1}")
+                                                firstEp.name?.takeIf { it.isNotBlank() }?.let { append(" — $it") }
+                                            }
+                                            onPlayEpisode(epTitle, firstEp, loaded.episodes, 0)
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                    ) { Text("▶ Play E${firstEp.episode ?: 1}") }
+                                }
+                            }
+                            else -> Unit
+                        }
+                        FilterChip(
+                            selected = inWatchlist,
+                            onClick = { libraryStore.toggleBookmark(item, source, "Watchlist") },
+                            label = { Text(if (inWatchlist) "✓ Saved" else "+ List") },
+                        )
+                        FilterChip(
+                            selected = inFavorites,
+                            onClick = { libraryStore.toggleBookmark(item, source, "Favorites") },
+                            label = { Text(if (inFavorites) "♥" else "♡") },
+                        )
+                    }
+
+                    loaded?.plot?.takeIf { it.isNotBlank() }?.let { plot ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = plot,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(14.dp),
+                            )
+                        }
+                    }
+
+                    when (loaded) {
+                        is TvSeriesLoadResponse -> {
+                            val eps = loaded.episodes
+                            val seasons = eps.mapNotNull { it.season }.distinct().sorted()
+                            var selectedSeason by remember(loaded) { mutableStateOf(seasons.firstOrNull()) }
+                            Text(
+                                text = "Episodes (${eps.size})",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            if (seasons.size > 1) {
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(seasons) { s ->
+                                        FilterChip(
+                                            selected = selectedSeason == s,
+                                            onClick = { selectedSeason = s },
+                                            label = { Text("Season $s") },
+                                        )
+                                    }
+                                }
+                            }
+                            val visibleEps = if (seasons.size > 1 && selectedSeason != null) {
+                                eps.filter { it.season == selectedSeason }
+                            } else {
+                                eps
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                visibleEps.forEach { ep ->
+                                    val idx = eps.indexOf(ep)
+                                    val isWatched = libState.watchedEpisodes.contains("${item.url}#$idx")
+                                    val epNum = ep.episode ?: (idx + 1)
+                                    Surface(
+                                        color = if (isWatched) {
+                                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceVariant
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                val epTitle = buildString {
+                                                    append(loaded.name)
+                                                    ep.season?.let { append(" • S$it") }
+                                                    append("E$epNum")
+                                                    ep.name?.takeIf { it.isNotBlank() }?.let { append(" — $it") }
+                                                }
+                                                onPlayEpisode(epTitle, ep, eps, idx)
+                                            },
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        ) {
+                                            Surface(
+                                                color = if (isWatched) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.background,
+                                                shape = RoundedCornerShape(8.dp),
+                                                modifier = Modifier.size(42.dp),
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Text(
+                                                        text = if (isWatched) "✓" else "E$epNum",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = if (isWatched) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                                    )
+                                                }
+                                            }
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = ep.name?.takeIf { it.isNotBlank() } ?: "Episode $epNum",
+                                                    style = MaterialTheme.typography.bodyLarge,
+                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = buildString {
+                                                        ep.season?.let { append("Season $it • ") }
+                                                        append("Episode $epNum")
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                            Text(
+                                                text = "▶",
+                                                color = MaterialTheme.colorScheme.primary,
+                                                style = MaterialTheme.typography.titleMedium,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        is MovieLoadResponse -> Unit
+
+                        else -> {
+                            Text(
+                                text = detailsError ?: "Details unavailable for this item.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                            Button(
+                                onClick = { retryNonce++ },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("↻ Retry")
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(28.dp))
+                }
+            }
+        }
+    }
 }
 
 @Composable

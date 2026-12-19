@@ -1,4 +1,4 @@
-name: Build & Release MicaReel (Windows + Android Beta)
+name: Build & Release MicaReel (Windows + Android)
 
 on:
   push:
@@ -102,13 +102,13 @@ jobs:
           if (-not $iscc) { throw "ISCC.exe not found after installing Inno Setup" }
           & $iscc ".\scripts\MicaReelSetup.iss"
 
-      - name: Build Android Beta APK
+      - name: Build Android APK
         shell: pwsh
         run: |
           ./gradlew :androidApp:assembleDebug --no-daemon
           $apk = Get-ChildItem -Path ".\androidApp\build\outputs\apk\debug" -Filter "*.apk" | Select-Object -First 1
-          if (-not $apk) { throw "Android Beta APK not found" }
-          Copy-Item $apk.FullName ".\androidApp\build\outputs\apk\debug\MicaReel-Android-Beta-$($env:APP_VERSION).apk" -Force
+          if (-not $apk) { throw "Android APK not found" }
+          Copy-Item $apk.FullName ".\androidApp\build\outputs\apk\debug\MicaReel-Android-$($env:APP_VERSION).apk" -Force
 
       - name: Upload installer artifact
         uses: actions/upload-artifact@v4
@@ -124,4 +124,4 @@ jobs:
           generate_release_notes: true
           files: |
             desktopApp/build/compose/binaries/main/MicaReel-Setup-*.exe
-            androidApp/build/outputs/apk/debug/MicaReel-Android-Beta-*.apk
+            androidApp/build/outputs/apk/debug/MicaReel-Android-*.apk

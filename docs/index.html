@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MicaReel — Windows 11 & Android (Beta) Media Player</title>
+  <title>MicaReel — Windows 11 & Android Media Player</title>
   <link rel="icon" type="image/png" href="favicon.png" />
   <link rel="canonical" href="https://micareel.github.io/micareel/" />
-  <meta name="description" content="MicaReel is a native Windows 11 Fluent & Android (Beta) media & .cs3 extension player with inbuilt libmpv/Media3 playback, DNS-over-HTTPS, and IDM/FDM download integration." />
+  <meta name="description" content="MicaReel is a native Windows 11 Fluent & Android media & .cs3 extension player with inbuilt libmpv/Media3 playback, DNS-over-HTTPS, and IDM/FDM download integration." />
   <meta name="keywords" content="MicaReel, CloudStream for Windows, CloudStream Windows 11, CloudStream Desktop, CloudStream PC, cs3 extensions Windows, Windows 11 media player" />
   <meta name="robots" content="index, follow" />
   <meta property="og:title" content="MicaReel — CloudStream for Windows 11" />
@@ -568,7 +568,7 @@
             Download for Windows (.exe)
           </a>
           <a class="btn" id="hero-apk-btn" href="https://github.com/micareel/micareel/releases/latest" target="_blank" rel="noopener">
-            📱 Android APK (Beta)
+            📱 Download Android APK
           </a>
           <a class="btn" href="https://github.com/micareel/micareel" target="_blank" rel="noopener">
             View Source on GitHub
@@ -639,39 +639,39 @@
     <section id="features">
       <div class="container">
         <div class="section-head">
-          <h2>Built for Windows 11</h2>
-          <p>Everything tuned for smooth desktop streaming without clutter.</p>
+          <h2>Built for Windows 11 &amp; Android</h2>
+          <p>Native Fluent desktop &amp; mobile streaming tuned for smooth 4K playback without clutter.</p>
         </div>
         <div class="grid-3">
           <article class="card">
             <div class="card-icon">🪟</div>
-            <h3>Fluent Windows 11 Chrome</h3>
-            <p>Custom integrated title bar, collapsible NavigationView sidebar, and Dark, AMOLED Light, or System themes.</p>
+            <h3>Windows 11 &amp; Android UI</h3>
+            <p>Fluent Windows 11 chrome with rounded DWM frame, collapsible sidebar, plus a sleek Material 3 Android app with full-screen cinematic details.</p>
           </article>
           <article class="card">
             <div class="card-icon">▶</div>
-            <h3>Inbuilt VLCJ Player</h3>
-            <p>Direct one-click playback with local HLS &amp; HTTP Range proxy, auto-resume, auto-hide controls, and VLC/Browser fallback.</p>
+            <h3>Inbuilt libmpv &amp; Media3 Players</h3>
+            <p>Hardware-accelerated 4K playback — bundled libmpv (Direct3D11) on Windows, and Media3/ExoPlayer on Android with swipe seek, brightness/volume, hold-2x, PiP &amp; sleep timer.</p>
           </article>
           <article class="card">
             <div class="card-icon">🧩</div>
             <h3>.cs3 Extensions &amp; Repos</h3>
-            <p>Install repositories, manage extensions, persist plugin preferences across restarts, and keep DexCache clean.</p>
+            <p>Install repositories via URL/shortcode or local <code>.cs3</code> files, browse website genre/category filters, and paginate with per-section Load More.</p>
           </article>
           <article class="card">
             <div class="card-icon">⬇</div>
-            <h3>IDM, FDM &amp; Custom Downloaders</h3>
-            <p>Send streams directly to Internet Download Manager, Free Download Manager, or any custom downloader from the ⋮ menu.</p>
+            <h3>IDM, FDM, 1DM &amp; ADM Support</h3>
+            <p>Send streams directly to IDM/FDM on Windows or 1DM/ADM/IDM+/VLC on Android with headers &amp; referer preserved.</p>
           </article>
           <article class="card">
             <div class="card-icon">🛡</div>
             <h3>DNS-over-HTTPS (DoH)</h3>
-            <p>Switch between Cloudflare, Google, or AdGuard encrypted DNS right from Settings for ISP-blocked domains.</p>
+            <p>Switch between Cloudflare, Google, or AdGuard encrypted DNS right from Settings for ISP-blocked domains on both platforms.</p>
           </article>
           <article class="card">
-            <div class="card-icon">📚</div>
-            <h3>Library &amp; Watch History</h3>
-            <p>Keep bookmarks, continue watching from your last timestamp, and search across all installed sources at once.</p>
+            <div class="card-icon">🔄</div>
+            <h3>Library, Subtitles &amp; Updater</h3>
+            <p>Watchlist, Favorites, History with resume &amp; watched badges, online OpenSubtitles search with sync &amp; styling, and inbuilt GitHub APK updates.</p>
           </article>
         </div>
       </div>
@@ -753,31 +753,46 @@
       <div class="container">
         <div class="section-head">
           <h2>Get MicaReel</h2>
-          <p>One-click Windows 11 installer or run directly from source with JDK 17.</p>
+          <p>One-click Windows 11 installer, Android APK, or run directly from source with JDK 17.</p>
         </div>
         <div class="shortcuts-wrap">
           <div class="card" style="display:flex; flex-direction:column; justify-content:space-between; gap:14px;">
             <div>
-              <h3>Windows 11 One-Click Installer (.exe)</h3>
-              <p style="margin-top:6px;">Double-click <code>MicaReel-Setup-1.0.0.exe</code>—auto-installs without Next/Next steps and launches MicaReel immediately.</p>
+              <h3>Windows 11 Installer (.exe)</h3>
+              <p style="margin-top:6px;">Double-click <code>MicaReel-Setup.exe</code>—bundled with libmpv, auto-installs with zero fuss, and launches immediately.</p>
               <p style="margin-top:8px; font-size:0.84rem; color:var(--text-muted);">
                 If Windows SmartScreen appears for an unsigned build, click <strong>More info → Run anyway</strong>.
               </p>
             </div>
             <div style="display:flex; flex-wrap:wrap; gap:10px;">
-              <a id="card-download-btn" class="btn btn-primary" href="https://github.com/micareel/micareel/releases/latest/download/MicaReel-Setup-1.0.0.exe">
-                ⬇ Download MicaReel-Setup-1.0.0.exe
+              <a id="card-download-btn" class="btn btn-primary" href="https://github.com/micareel/micareel/releases/latest">
+                ⬇ Download Windows (.exe)
               </a>
               <a class="btn" href="https://github.com/micareel/micareel/releases" target="_blank" rel="noopener">
                 All Releases
               </a>
             </div>
           </div>
-          <div class="card">
-            <h3>Run from Source (Windows 11)</h3>
-            <p style="margin-top:6px;">Requires JDK 17 and VLC installed on your system for hardware-accelerated inbuilt playback.</p>
-            <div class="code-box">.\gradlew.bat :desktopApp:run --no-daemon</div>
+          <div class="card" style="display:flex; flex-direction:column; justify-content:space-between; gap:14px;">
+            <div>
+              <h3>Android App (.apk)</h3>
+              <p style="margin-top:6px;">Install <code>MicaReel-Android.apk</code> on your phone or tablet—comes with Media3 player, .cs3 support, swipe gestures, PiP, and inbuilt updater.</p>
+              <p style="margin-top:8px; font-size:0.84rem; color:var(--text-muted);">
+                Enable <strong>Install unknown apps</strong> when prompted by Android.
+              </p>
+            </div>
+            <div style="display:flex; flex-wrap:wrap; gap:10px;">
+              <a id="card-apk-btn" class="btn btn-primary" href="https://github.com/micareel/micareel/releases/latest">
+                📱 Download Android (.apk)
+              </a>
+            </div>
           </div>
+        </div>
+        <div class="card" style="margin-top:16px;">
+          <h3>Run from Source</h3>
+          <p style="margin-top:6px;">Requires JDK 17. Windows automatically uses bundled libmpv; Android builds via Gradle.</p>
+          <div class="code-box">.\gradlew.bat :desktopApp:run --no-daemon</div>
+          <div class="code-box" style="margin-top:8px;">.\gradlew.bat :androidApp:installDebug --no-daemon</div>
         </div>
 
         <div class="card" style="margin-top:16px;">
@@ -814,7 +829,7 @@
         <div class="support-banner">
           <div>
             <h2>Support MicaReel Development</h2>
-            <p>If MicaReel makes your Windows 11 streaming smoother, consider buying a coffee to support ongoing updates.</p>
+            <p>If MicaReel makes your Windows 11 &amp; Android streaming smoother, consider buying a coffee to support ongoing updates.</p>
           </div>
           <a class="btn btn-coffee" href="https://buymeacoffee.com/bughimer" target="_blank" rel="noopener">
             ☕ Buy Me a Coffee
@@ -826,7 +841,7 @@
 
   <footer>
     <div class="container" style="display:flex; flex-wrap:wrap; justify-content:space-between; gap:12px;">
-      <span>© <span id="year"></span> MicaReel • Windows 11 & Android (Beta)</span>
+      <span>© <span id="year"></span> MicaReel • Windows 11 & Android</span>
       <span>
         <a href="https://discord.gg/eZ4xN6TCF" target="_blank" rel="noopener">Discord</a>
         &nbsp;·&nbsp;
@@ -937,9 +952,14 @@
         }
         if (latestApk && latestApk.browser_download_url) {
           const heroApkBtn = document.getElementById("hero-apk-btn");
+          const cardApkBtn = document.getElementById("card-apk-btn");
           if (heroApkBtn) {
             heroApkBtn.href = latestApk.browser_download_url;
-            heroApkBtn.textContent = "📱 Download Android Beta (" + latestApk.name + ")";
+            heroApkBtn.textContent = "📱 Download " + latestApk.name;
+          }
+          if (cardApkBtn) {
+            cardApkBtn.href = latestApk.browser_download_url;
+            cardApkBtn.textContent = "📱 Download " + latestApk.name;
           }
         }
 
@@ -994,7 +1014,7 @@
             apkDl.style.padding = "7px 14px";
             apkDl.style.fontSize = "0.84rem";
             apkDl.href = apkAsset.browser_download_url;
-            apkDl.textContent = "📱 " + apkAsset.name + " (Beta)";
+            apkDl.textContent = "📱 " + apkAsset.name;
             right.appendChild(apkDl);
           }
 

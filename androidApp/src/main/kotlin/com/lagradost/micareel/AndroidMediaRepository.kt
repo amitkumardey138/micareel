@@ -60,6 +60,7 @@ class AndroidMediaRepository(private val context: Context) {
 
     private val cachedHomeRows = ConcurrentHashMap<String, List<HomePageList>>()
     private val cachedSearches = ConcurrentHashMap<String, List<SearchResponse>>()
+    private val cachedDetails = ConcurrentHashMap<String, LoadResponse>()
     private val homeCacheJson = Json { ignoreUnknownKeys = true }
 
     @Serializable
@@ -142,40 +143,79 @@ class AndroidMediaRepository(private val context: Context) {
         return builtIns + installed
     }
 
-    suspend fun loadHome(source: AndroidSource, forceRefresh: Boolean = false): List<HomePageList> =
+    suspend fun loadHome(source: AndroidSource, forceRefresh: Boolean = false, page: Int = 1): List<HomePageList> =
         withContext(Dispatchers.IO) {
-            if (!forceRefresh) {
+            if (!forceRefresh && page == 1) {
                 cachedHomeRows[source.id]?.let { return@withContext it }
             }
-            val api = resolveMainApi(source)
-            val pages = api.mainPage
-            if (pages.isEmpty()) return@withContext emptyList()
-
+            val providers = resolveProviders(source)
             var firstError: Throwable? = null
-            val loaded = coroutineScope {
-                pages.take(6).map { page ->
-                    async {
-                        runCatching {
-                            withTimeoutOrNull(20_000L) {
-                                api.getMainPage(1, MainPageRequest(page.name, page.data, false))
-                            }?.items.orEmpty()
-                        }.onFailure { err ->
-                            if (firstError == null) firstError = err
-                        }.getOrDefault(emptyList())
-                    }
-                }.awaitAll().flatten().filter { it.list.isNotEmpty() }
+            val loaded = mutableListOf<HomePageList>()
+            for (api in providers) {
+                val pages = api.mainPage
+                if (pages.isEmpty()) continue
+                val rows = coroutineScope {
+                    pages.take(6).map { pageReq ->
+                        async {
+                            runCatching {
+                                withTimeoutOrNull(12_000L) {
+                                    api.getMainPage(page, MainPageRequest(pageReq.name, pageReq.data, false))
+                                }?.items.orEmpty()
+                            }.onFailure { err ->
+                                if (firstError == null) firstError = err
+                            }.getOrDefault(emptyList())
+                        }
+                    }.awaitAll().flatten().filter { it.list.isNotEmpty() }
+                }
+                if (rows.isNotEmpty()) {
+                    loaded.addAll(rows)
+                    break
+                }
             }
 
             if (loaded.isEmpty() && firstError != null) {
                 throw firstError!!
             }
 
-            if (loaded.isNotEmpty()) {
+            if (loaded.isNotEmpty() && page == 1) {
                 cachedHomeRows[source.id] = loaded
                 saveDiskHomeRows(source.id, loaded)
             }
             loaded
         }
+
+    suspend fun getAvailableCategories(source: AndroidSource): List<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                resolveProviders(source)
+                    .flatMap { it.mainPage }
+                    .map { it.name.trim() }
+                    .filter { it.isNotBlank() }
+                    .distinct()
+            }.getOrDefault(emptyList())
+        }
+
+    suspend fun loadSectionPage(
+        source: AndroidSource,
+        sectionName: String,
+        page: Int,
+    ): List<SearchResponse> = withContext(Dispatchers.IO) {
+        val providers = resolveProviders(source)
+        for (api in providers) {
+            val match = api.mainPage.firstOrNull { it.name.equals(sectionName, ignoreCase = true) }
+                ?: api.mainPage.firstOrNull { sectionName.contains(it.name, ignoreCase = true) || it.name.contains(sectionName, ignoreCase = true) }
+                ?: continue
+            val items = runCatching {
+                withTimeoutOrNull(12_000L) {
+                    api.getMainPage(page, MainPageRequest(match.name, match.data, false))
+                }?.items?.flatMap { it.list }.orEmpty()
+            }.getOrDefault(emptyList())
+            if (items.isNotEmpty()) return@withContext items
+        }
+        // Fallback: load full page and pick matching section
+        val all = runCatching { loadHome(source, forceRefresh = true, page = page) }.getOrDefault(emptyList())
+        all.firstOrNull { it.name.equals(sectionName, ignoreCase = true) }?.list.orEmpty()
+    }
 
     fun searchAllSourcesFlow(
         query: String,
@@ -208,33 +248,66 @@ class AndroidMediaRepository(private val context: Context) {
     private suspend fun searchSingleSource(source: AndroidSource, query: String): List<SearchResponse> {
         val cacheKey = "${source.id}::${query.lowercase()}"
         cachedSearches[cacheKey]?.let { return it }
-        val api = resolveMainApi(source)
-        val result = api.search(query)?.toList().orEmpty()
-        if (result.isNotEmpty()) {
-            cachedSearches[cacheKey] = result
+        val providers = resolveProviders(source)
+        val collected = mutableListOf<SearchResponse>()
+        for (api in providers) {
+            val result = runCatching {
+                api.search(query, 1)?.items ?: api.search(query).orEmpty()
+            }.getOrDefault(emptyList())
+            collected.addAll(result)
         }
-        return result
+        if (collected.isNotEmpty()) {
+            cachedSearches[cacheKey] = collected
+        }
+        return collected
     }
 
     suspend fun loadDetails(source: AndroidSource, url: String): LoadResponse? = withContext(Dispatchers.IO) {
-        val api = resolveMainApi(source)
-        withTimeoutOrNull(15_000L) {
-            api.load(url)
+        val cacheKey = "${source.id}|$url"
+        cachedDetails[cacheKey]?.let { return@withContext it }
+
+        val providers = resolveProviders(source)
+        var lastError: Throwable? = null
+        val completed = withTimeoutOrNull(25_000L) {
+            for (api in providers) {
+                try {
+                    val result = api.load(url)
+                    if (result != null) {
+                        if (cachedDetails.size > 100) cachedDetails.clear()
+                        cachedDetails[cacheKey] = result
+                        return@withTimeoutOrNull result
+                    }
+                } catch (t: Throwable) {
+                    if (t is kotlinx.coroutines.CancellationException) throw t
+                    lastError = t
+                }
+            }
+            null
         }
+        if (completed == null) {
+            lastError?.let { throw it }
+            throw IllegalStateException("Loading details timed out or returned empty from ${source.displayName}.")
+        }
+        completed
     }
 
     suspend fun loadLinks(source: AndroidSource, data: String): ExtractedStreams = withContext(Dispatchers.IO) {
-        val api = resolveMainApi(source)
+        val providers = resolveProviders(source)
         val links = Collections.synchronizedList(mutableListOf<ExtractorLink>())
         val subs = Collections.synchronizedList(mutableListOf<SubtitleFile>())
 
-        withTimeoutOrNull(20_000L) {
-            api.loadLinks(
-                data = data,
-                isCasting = false,
-                subtitleCallback = { sub -> subs.add(sub) },
-                callback = { link -> links.add(link) },
-            )
+        withTimeoutOrNull(25_000L) {
+            for (api in providers) {
+                val found = runCatching {
+                    api.loadLinks(
+                        data = data,
+                        isCasting = false,
+                        subtitleCallback = { sub -> subs.add(sub) },
+                        callback = { link -> links.add(link) },
+                    )
+                }.isSuccess
+                if (found && links.isNotEmpty()) break
+            }
         }
         ExtractedStreams(
             links = links.distinctBy { it.url },
@@ -242,13 +315,15 @@ class AndroidMediaRepository(private val context: Context) {
         )
     }
 
-    private suspend fun resolveMainApi(source: AndroidSource): MainAPI {
+    private suspend fun resolveProviders(source: AndroidSource): List<MainAPI> {
         return when (source) {
-            AndroidSource.Tmdb -> tmdbProvider
+            AndroidSource.Tmdb -> listOf(tmdbProvider)
             is AndroidSource.AndroidCs3Plugin -> {
                 val providers = AndroidCs3Loader.loadProviders(context, source.filePath).getOrThrow()
-                providers.firstOrNull()
-                    ?: error("Extension '${source.displayName}' did not register a MainAPI provider")
+                if (providers.isEmpty()) {
+                    error("Extension '${source.displayName}' did not register a MainAPI provider")
+                }
+                providers
             }
         }
     }
