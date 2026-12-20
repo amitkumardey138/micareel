@@ -340,10 +340,12 @@ fun AndroidInbuiltPlayerScreen(
                 val nextLink = currentLinks.firstOrNull { it.url !in triedUrls }
                 if (nextLink != null) {
                     triedUrls = triedUrls + nextLink.url
+                    isBuffering = true
+                    gestureHudText = "Trying next source (${triedUrls.size}/${currentLinks.size}): ${nextLink.name.ifBlank { nextLink.source }}"
                     activeLink = nextLink
                 } else {
                     isBuffering = false
-                    playerError = error.localizedMessage ?: "Playback failed on ${activeLink.name}"
+                    playerError = "All ${currentLinks.size} sources failed. (${error.localizedMessage ?: "Playback error"})"
                 }
             }
         }
@@ -428,6 +430,20 @@ fun AndroidInbuiltPlayerScreen(
         }
         exoPlayer.playbackParameters = PlaybackParameters(playbackSpeed)
         exoPlayer.playWhenReady = true
+    }
+
+    // Auto-skip hung/dead sources that stay stuck buffering for >15 seconds
+    LaunchedEffect(activeLink, isBuffering) {
+        if (!isBuffering || playerError != null) return@LaunchedEffect
+        delay(15_000)
+        if (isBuffering && playerError == null && exoPlayer.playbackState == Player.STATE_BUFFERING) {
+            val nextLink = currentLinks.firstOrNull { it.url !in triedUrls }
+            if (nextLink != null) {
+                triedUrls = triedUrls + nextLink.url
+                gestureHudText = "Source timed out — trying ${nextLink.name.ifBlank { nextLink.source }} (${triedUrls.size}/${currentLinks.size})"
+                activeLink = nextLink
+            }
+        }
     }
 
     LaunchedEffect(nextEpisodeCountdown) {

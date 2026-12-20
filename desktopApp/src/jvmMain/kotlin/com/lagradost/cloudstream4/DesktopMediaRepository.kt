@@ -533,10 +533,24 @@ class DesktopMediaRepository {
 
         val sortedLinks = links
             .distinctBy { "${it.url}|${it.name}" }
-            .sortedByDescending { it.quality }
+            .sortedByDescending { linkQualityScore(it) }
         val uniqueSubs = subtitles.distinctBy { it.url }
 
         return ExtractedMediaLinks(links = sortedLinks, subtitles = uniqueSubs)
+    }
+
+    private fun linkQualityScore(link: ExtractorLink): Int {
+        val text = "${link.name} ${link.source} ${link.url}".lowercase()
+        val inferred = when {
+            "2160" in text || "4k" in text || "uhd" in text -> 2160
+            "1440" in text || "2k" in text -> 1440
+            "1080" in text || "fhd" in text -> 1080
+            "720" in text || " hd" in text -> 720
+            "480" in text -> 480
+            "360" in text -> 360
+            else -> 0
+        }
+        return maxOf(link.quality, inferred)
     }
 
     private suspend fun <T> retryTransientNetwork(

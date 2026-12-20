@@ -451,13 +451,13 @@ fun DesktopInbuiltPlayerScreen(
                 triedUrls = triedUrls + nextLink.url
                 isBuffering = true
                 playerError = null
-                fallbackNotice = "Source failed — switching to ${nextLink.name.ifBlank { nextLink.source }}..."
+                fallbackNotice = "Trying next source (${triedUrls.size}/${currentLinks.size}): ${nextLink.name.ifBlank { nextLink.source }}..."
                 activeLink = nextLink
             } else {
                 isBuffering = false
                 isPlaying = false
                 fallbackNotice = null
-                playerError = "Playback error on ${activeLink.name}. Try switching stream source."
+                playerError = "All ${currentLinks.size} sources failed. Try another provider."
             }
         }
 
@@ -503,6 +503,26 @@ fun DesktopInbuiltPlayerScreen(
             } else {
                 isBuffering = playerError == null && !fileLoaded
                 isPlaying = false
+            }
+        }
+    }
+
+    // Auto-skip hung/dead sources that fail to load or stay stuck buffering for >15s
+    LaunchedEffect(activeLink, fileLoaded, isBuffering, playerError) {
+        if (playerError != null || (fileLoaded && !isBuffering)) return@LaunchedEffect
+        delay(15_000)
+        if (playerError == null && (!fileLoaded || isBuffering)) {
+            val nextLink = currentLinks.firstOrNull { it.url !in triedUrls }
+            if (nextLink != null) {
+                triedUrls = triedUrls + nextLink.url
+                isBuffering = true
+                fallbackNotice = "Source timed out — trying ${nextLink.name.ifBlank { nextLink.source }} (${triedUrls.size}/${currentLinks.size})..."
+                activeLink = nextLink
+            } else if (!fileLoaded) {
+                isBuffering = false
+                isPlaying = false
+                fallbackNotice = null
+                playerError = "All ${currentLinks.size} sources timed out or failed."
             }
         }
     }

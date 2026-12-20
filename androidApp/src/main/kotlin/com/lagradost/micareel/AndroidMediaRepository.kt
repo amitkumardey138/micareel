@@ -309,10 +309,27 @@ class AndroidMediaRepository(private val context: Context) {
                 if (found && links.isNotEmpty()) break
             }
         }
+        val sortedLinks = links
+            .distinctBy { it.url }
+            .sortedByDescending { linkQualityScore(it) }
         ExtractedStreams(
-            links = links.distinctBy { it.url },
+            links = sortedLinks,
             subtitles = subs.distinctBy { it.url },
         )
+    }
+
+    private fun linkQualityScore(link: ExtractorLink): Int {
+        val text = "${link.name} ${link.source} ${link.url}".lowercase()
+        val inferred = when {
+            "2160" in text || "4k" in text || "uhd" in text -> 2160
+            "1440" in text || "2k" in text -> 1440
+            "1080" in text || "fhd" in text -> 1080
+            "720" in text || " hd" in text -> 720
+            "480" in text -> 480
+            "360" in text -> 360
+            else -> 0
+        }
+        return maxOf(link.quality, inferred)
     }
 
     private suspend fun resolveProviders(source: AndroidSource): List<MainAPI> {
