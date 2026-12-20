@@ -23,6 +23,22 @@ data class AndroidUpdateInfo(
 object AndroidUpdater {
     private val json = Json { ignoreUnknownKeys = true }
 
+    fun isNewerVersion(remoteTag: String, currentVersion: String = BuildConfig.VERSION_NAME): Boolean {
+        val remoteParts = remoteTag.trim().removePrefix("v").removePrefix("V")
+            .split('.').mapNotNull { it.toIntOrNull() }
+        val currentParts = currentVersion.trim().removePrefix("v").removePrefix("V")
+            .split('.').mapNotNull { it.toIntOrNull() }
+        if (remoteParts.isEmpty() || currentParts.isEmpty()) return false
+        val maxLen = maxOf(remoteParts.size, currentParts.size)
+        for (i in 0 until maxLen) {
+            val r = remoteParts.getOrElse(i) { 0 }
+            val c = currentParts.getOrElse(i) { 0 }
+            if (r > c) return true
+            if (r < c) return false
+        }
+        return false
+    }
+
     suspend fun checkForUpdate(): Result<AndroidUpdateInfo?> = withContext(Dispatchers.IO) {
         runCatching {
             val req = Request.Builder()

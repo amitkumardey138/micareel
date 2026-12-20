@@ -78,8 +78,11 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import com.lagradost.cloudstream3.AnimeLoadResponse
+import com.lagradost.cloudstream3.DubStatus
 import com.lagradost.cloudstream3.Episode
 import com.lagradost.cloudstream3.HomePageList
+import com.lagradost.cloudstream3.LiveStreamLoadResponse
 import com.lagradost.cloudstream3.LoadResponse
 import com.lagradost.cloudstream3.MovieLoadResponse
 import com.lagradost.cloudstream3.SearchResponse
@@ -179,8 +182,7 @@ fun MicaReelAndroidRoot(
             prefs.edit().putLong("android_donate_last_shown", System.currentTimeMillis()).apply()
         }
         AndroidUpdater.checkForUpdate().getOrNull()?.let { info ->
-            val currentTag = "v${BuildConfig.VERSION_NAME}"
-            if (!info.versionTag.equals(currentTag, ignoreCase = true)) {
+            if (AndroidUpdater.isNewerVersion(info.versionTag, BuildConfig.VERSION_NAME)) {
                 startupUpdateBanner = info
             }
         }
@@ -190,7 +192,14 @@ fun MicaReelAndroidRoot(
     var pendingStreamChoice by remember { mutableStateOf<PendingAndroidStreamChoice?>(null) }
     var activePlayerRequest by remember { mutableStateOf<AndroidPlayerRequest?>(null) }
     var isExtracting by remember { mutableStateOf(false) }
+    var extractionJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var extractionMessage by remember { mutableStateOf<String?>(null) }
+
+    BackHandler(enabled = isExtracting) {
+        extractionJob?.cancel()
+        extractionJob = null
+        isExtracting = false
+    }
 
     // Active full-screen player
     val playerReq = activePlayerRequest
@@ -214,7 +223,8 @@ fun MicaReelAndroidRoot(
     ) {
         isExtracting = true
         extractionMessage = null
-        scope.launch {
+        extractionJob?.cancel()
+        extractionJob = scope.launch {
             runCatching { mediaRepo.loadLinks(source, data) }
                 .onSuccess { extracted ->
                     isExtracting = false
@@ -247,23 +257,7 @@ fun MicaReelAndroidRoot(
         topBar = {
             TopAppBar(
                 title = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text("MicaReel", fontWeight = FontWeight.Bold)
-                        FilterChip(
-                            selected = true,
-                            onClick = { showSourcePicker = true },
-                            label = {
-                                Text(
-                                    activeSource.displayName,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
-                        )
-                    }
+                    Text("MicaReel", fontWeight = FontWeight.Bold)
                 },
                 actions = {
                     if (currentTab == AndroidTab.Home) {
@@ -374,6 +368,13 @@ fun MicaReelAndroidRoot(
                         ) {
                             CircularProgressIndicator()
                             Text("Fetching stream links...")
+                            TextButton(onClick = {
+                                extractionJob?.cancel()
+                                extractionJob = null
+                                isExtracting = false
+                            }) {
+                                Text("Cancel")
+                            }
                         }
                     }
                 }
@@ -389,6 +390,7 @@ fun MicaReelAndroidRoot(
             mediaRepo = mediaRepo,
             libraryStore = libraryStore,
             onDismiss = { selectedPreview = null },
+            onOpenItem = { nextItem -> selectedPreview = nextItem to src },
             onPlayMovie = { title, data ->
                 selectedPreview = null
                 launchStreamExtraction(item, src, title, data)
@@ -555,11 +557,15 @@ fun MicaReelAndroidRoot(
                                 scope.launch {
                                     AndroidUpdater.checkForUpdate()
                                         .onSuccess { info ->
-                                            availableUpdate = info
-                                            updateStatus = if (info != null) {
-                                                "Update available: ${info.versionTag} (${info.apkName})"
+                                            if (info == null) {
+                                                availableUpdate = null
+                                                updateStatus = "No Android APK found in latest release"
+                                            } else if (AndroidUpdater.isNewerVersion(info.versionTag, BuildConfig.VERSION_NAME)) {
+                                                availableUpdate = info
+                                                updateStatus = "Update available: ${info.versionTag} (${info.apkName})"
                                             } else {
-                                                "No Android APK found in latest release"
+                                                availableUpdate = null
+                                                updateStatus = "You are up to date (v${BuildConfig.VERSION_NAME}) ✓"
                                             }
                                             checkingUpdate = false
                                         }
@@ -629,12 +635,16 @@ fun MicaReelAndroidRoot(
                                     fbBusy = true
                                     fbStatus = "Uploading library & repos..."
                                     scope.launch {
+                                        val repoCount = repoManager.getRepositories().size
+                                        val libState = libraryStore.state.value
                                         val bundle = kotlinx.serialization.json.buildJsonObject {
                                             put("library", kotlinx.serialization.json.JsonPrimitive(libraryStore.exportJson()))
                                             put("repositories", kotlinx.serialization.json.JsonPrimitive(repoManager.exportRepositoriesJson()))
                                         }.toString()
                                         AndroidFirebaseSync.pushLibrary(context, bundle)
-                                            .onSuccess { fbStatus = "Library & repos synced ✓" }
+                                            .onSuccess {
+                                                fbStatus = "Uploaded ✓ (${libState.history.size} history, ${libState.bookmarks.size} saved, $repoCount repos)"
+                                            }
                                             .onFailure { fbStatus = it.message ?: "Upload failed" }
                                         fbBusy = false
                                     }
@@ -669,10 +679,12 @@ fun MicaReelAndroidRoot(
                                                     } else {
                                                         false
                                                     }
+                                                    val repoCount = repoManager.getRepositories().size
+                                                    val libState = libraryStore.state.value
                                                     fbStatus = when {
-                                                        okLib && okRepo -> "Library & repos restored ✓"
-                                                        okLib -> "Library restored ✓"
-                                                        okRepo -> "Repos restored ✓"
+                                                        okLib && okRepo -> "Synced ✓ (${libState.history.size} history, ${libState.bookmarks.size} saved, $repoCount repos)"
+                                                        okLib -> "Library restored ✓ (${libState.history.size} history, no repos in backup)"
+                                                        okRepo -> "Repos restored ✓ ($repoCount repos)"
                                                         else -> "Could not parse backup"
                                                     }
                                                 }
@@ -1107,11 +1119,12 @@ private fun AndroidHomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         items(libraryState.history.take(15)) { entry ->
+                            val originalSource = sources.firstOrNull { it.id == entry.sourceId } ?: source
                             PosterCard(
                                 title = entry.name,
                                 posterUrl = entry.posterUrl,
-                                badge = entry.episodeTitle,
-                                onClick = { onItemClick(entry.toSearchResponse(), source) },
+                                badge = entry.episodeTitle ?: entry.sourceName,
+                                onClick = { onItemClick(entry.toSearchResponse(), originalSource) },
                             )
                         }
                     }
@@ -1246,10 +1259,44 @@ private fun AndroidSearchScreen(
     mediaRepo: AndroidMediaRepository,
     onItemClick: (SearchResponse, AndroidSource) -> Unit,
 ) {
+    val context = LocalContext.current
+    val prefs = remember(context) { AndroidNetworkConfig.preferences(context) }
+    var recentSearches by remember {
+        mutableStateOf(
+            prefs.getString("android_recent_searches", "")
+                .orEmpty()
+                .split('\n')
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+        )
+    }
     var query by remember { mutableStateOf("") }
     var submittedQuery by remember { mutableStateOf("") }
+    var suggestions by remember { mutableStateOf<List<String>>(emptyList()) }
     var results by remember { mutableStateOf<List<AndroidTaggedSearchResult>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
+
+    fun submitQuery(raw: String) {
+        val trimmed = raw.trim()
+        query = trimmed
+        submittedQuery = trimmed
+        suggestions = emptyList()
+        if (trimmed.isNotBlank()) {
+            val updated = (listOf(trimmed) + recentSearches.filterNot { it.equals(trimmed, ignoreCase = true) }).take(10)
+            recentSearches = updated
+            prefs.edit().putString("android_recent_searches", updated.joinToString("\n")).apply()
+        }
+    }
+
+    LaunchedEffect(query, submittedQuery) {
+        val trimmed = query.trim()
+        if (trimmed.length < 2 || trimmed == submittedQuery) {
+            suggestions = emptyList()
+            return@LaunchedEffect
+        }
+        kotlinx.coroutines.delay(300)
+        suggestions = fetchSearchSuggestionsAndroid(trimmed)
+    }
 
     LaunchedEffect(submittedQuery, sources) {
         if (submittedQuery.isBlank()) {
@@ -1276,7 +1323,7 @@ private fun AndroidSearchScreen(
                 placeholder = { Text("Search movies, series, anime...") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { submittedQuery = query.trim() }),
+                keyboardActions = KeyboardActions(onSearch = { submitQuery(query) }),
                 trailingIcon = {
                     if (query.isNotEmpty()) {
                         TextButton(onClick = {
@@ -1287,12 +1334,60 @@ private fun AndroidSearchScreen(
                 },
                 modifier = Modifier.weight(1f),
             )
-            Button(onClick = { submittedQuery = query.trim() }) {
+            Button(onClick = { submitQuery(query) }) {
                 Text("Go")
             }
         }
 
+        if (suggestions.isNotEmpty()) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                    suggestions.take(6).forEach { s ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { submitQuery(s) }
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text("⌕", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+                            Text(s, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (submittedQuery.isBlank() && recentSearches.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Recent Searches", style = MaterialTheme.typography.labelLarge)
+                TextButton(onClick = {
+                    recentSearches = emptyList()
+                    prefs.edit().remove("android_recent_searches").apply()
+                }) { Text("Clear") }
+            }
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(recentSearches) { item ->
+                    FilterChip(
+                        selected = false,
+                        onClick = { submitQuery(item) },
+                        label = { Text(item) },
+                    )
+                }
+            }
+        }
+
         var filterIdx by remember { mutableIntStateOf(0) }
+        var selectedSearchSourceId by remember { mutableStateOf<String?>(null) }
         val filters = listOf("All", "Movies", "Series")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             filters.forEachIndexed { idx, label ->
@@ -1303,16 +1398,46 @@ private fun AndroidSearchScreen(
                 )
             }
         }
-
-        if (searching && results.isEmpty()) {
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        if (sources.size > 1) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    FilterChip(
+                        selected = selectedSearchSourceId == null,
+                        onClick = { selectedSearchSourceId = null },
+                        label = { Text("All Sources (${results.size})") },
+                    )
+                }
+                items(sources) { src ->
+                    val count = results.count { it.source.id == src.id }
+                    FilterChip(
+                        selected = selectedSearchSourceId == src.id,
+                        onClick = { selectedSearchSourceId = if (selectedSearchSourceId == src.id) null else src.id },
+                        label = { Text(if (count > 0) "${src.displayName} ($count)" else src.displayName) },
+                    )
+                }
+            }
         }
 
-        val filteredResults = when (filterIdx) {
-            1 -> results.filter { it.item.type == TvType.Movie }
-            2 -> results.filter { it.item.type != TvType.Movie }
-            else -> results
+        if (searching) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                Text(
+                    text = "Searching all ${sources.size} sources...",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
+
+        val filteredResults = results
+            .filter { selectedSearchSourceId == null || it.source.id == selectedSearchSourceId }
+            .filter {
+                when (filterIdx) {
+                    1 -> it.item.type == TvType.Movie
+                    2 -> it.item.type != TvType.Movie
+                    else -> true
+                }
+            }
 
         LazyVerticalGrid(
             columns = GridCells.Adaptive(minSize = 110.dp),
@@ -1469,6 +1594,20 @@ private fun AndroidExtensionsScreen(
 
         val repos = state.repositories.data.values.toList()
         val allPlugins = state.plugins.data.values.toList()
+        val missingPlugins = allPlugins.filter { it.downloadLocation.isNullOrBlank() && it.source != null }
+
+        if (missingPlugins.isNotEmpty()) {
+            OutlinedButton(
+                onClick = {
+                    missingPlugins.forEach { plugin ->
+                        extensionsVm.onAction(ExtensionsAction.DownloadPlugin(plugin.uuid))
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("⬇ Install All (${missingPlugins.size})")
+            }
+        }
 
         if (repos.isEmpty() && allPlugins.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1577,6 +1716,7 @@ private fun AndroidDetailsDialog(
     mediaRepo: AndroidMediaRepository,
     libraryStore: AndroidLibraryStore,
     onDismiss: () -> Unit,
+    onOpenItem: (SearchResponse) -> Unit,
     onPlayMovie: (title: String, data: String) -> Unit,
     onPlayEpisode: (title: String, ep: Episode, allEps: List<Episode>, index: Int) -> Unit,
 ) {
@@ -1594,11 +1734,6 @@ private fun AndroidDetailsDialog(
         runCatching { mediaRepo.loadDetails(source, item.url) }
             .onSuccess { loaded ->
                 details = loaded
-                if (loaded is MovieLoadResponse) {
-                    loading = false
-                    onPlayMovie(loaded.name, loaded.dataUrl)
-                    return@onSuccess
-                }
                 if (loaded == null) {
                     detailsError = "Could not load details from ${source.displayName}. Tap Retry or switch source."
                 }
@@ -1714,6 +1849,37 @@ private fun AndroidDetailsDialog(
                                     )
                                 }
                             }
+                            loaded?.score?.toString(1)?.takeIf { it.isNotBlank() && it != "0.0" }?.let { sc ->
+                                Surface(
+                                    color = Color(0xCC2A2208),
+                                    shape = RoundedCornerShape(6.dp),
+                                ) {
+                                    Text(
+                                        text = "★ $sc",
+                                        color = Color(0xFFFFD54F),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    )
+                                }
+                            }
+                        }
+                        val tagsList = loaded?.tags.orEmpty().take(4)
+                        if (tagsList.isNotEmpty()) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(tagsList) { tag ->
+                                    Surface(
+                                        color = Color(0x99161922),
+                                        shape = RoundedCornerShape(6.dp),
+                                    ) {
+                                        Text(
+                                            text = tag,
+                                            color = Color.White,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1734,28 +1900,76 @@ private fun AndroidDetailsDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        val savedHistory = libState.history.firstOrNull { it.url == item.url }
+                        val savedTimeLabel = savedHistory?.positionMs?.takeIf { it > 5_000L }?.let { ms ->
+                            val totalSec = ms / 1000L
+                            val m = totalSec / 60L
+                            val s = totalSec % 60L
+                            String.format("%d:%02d", m, s)
+                        }
                         when (loaded) {
                             is MovieLoadResponse -> {
                                 Button(
                                     onClick = { onPlayMovie(loaded.name, loaded.dataUrl) },
                                     modifier = Modifier.weight(1f),
-                                ) { Text("▶ Play Movie") }
+                                ) {
+                                    Text(if (savedTimeLabel != null) "▶ Resume $savedTimeLabel" else "▶ Play Movie")
+                                }
+                            }
+                            is LiveStreamLoadResponse -> {
+                                Button(
+                                    onClick = { onPlayMovie(loaded.name, loaded.dataUrl) },
+                                    modifier = Modifier.weight(1f),
+                                ) { Text("▶ Watch Live") }
                             }
                             is TvSeriesLoadResponse -> {
-                                val firstEp = loaded.episodes.firstOrNull()
-                                if (firstEp != null) {
+                                val resumeIdx = savedHistory?.episodeIndex?.takeIf { it in loaded.episodes.indices } ?: 0
+                                val targetEp = loaded.episodes.getOrNull(resumeIdx)
+                                if (targetEp != null) {
+                                    val epNum = targetEp.episode ?: (resumeIdx + 1)
+                                    val label = if (savedHistory != null && savedHistory.episodeIndex in loaded.episodes.indices) {
+                                        if (savedTimeLabel != null) "▶ Resume E$epNum ($savedTimeLabel)" else "▶ Resume E$epNum"
+                                    } else {
+                                        "▶ Play E$epNum"
+                                    }
                                     Button(
                                         onClick = {
                                             val epTitle = buildString {
                                                 append(loaded.name)
-                                                firstEp.season?.let { append(" • S$it") }
-                                                append("E${firstEp.episode ?: 1}")
-                                                firstEp.name?.takeIf { it.isNotBlank() }?.let { append(" — $it") }
+                                                targetEp.season?.let { append(" • S$it") }
+                                                append("E$epNum")
+                                                targetEp.name?.takeIf { it.isNotBlank() }?.let { append(" — $it") }
                                             }
-                                            onPlayEpisode(epTitle, firstEp, loaded.episodes, 0)
+                                            onPlayEpisode(epTitle, targetEp, loaded.episodes, resumeIdx)
                                         },
                                         modifier = Modifier.weight(1f),
-                                    ) { Text("▶ Play E${firstEp.episode ?: 1}") }
+                                    ) { Text(label) }
+                                }
+                            }
+                            is AnimeLoadResponse -> {
+                                val firstList = loaded.episodes[DubStatus.Subbed]?.takeIf { it.isNotEmpty() }
+                                    ?: loaded.episodes[DubStatus.Dubbed]?.takeIf { it.isNotEmpty() }
+                                    ?: loaded.episodes.values.firstOrNull { it.isNotEmpty() }
+                                val resumeIdx = savedHistory?.episodeIndex?.takeIf { firstList != null && it in firstList.indices } ?: 0
+                                val targetEp = firstList?.getOrNull(resumeIdx)
+                                if (targetEp != null && firstList != null) {
+                                    val epNum = targetEp.episode ?: (resumeIdx + 1)
+                                    val label = if (savedHistory != null && savedHistory.episodeIndex in firstList.indices) {
+                                        if (savedTimeLabel != null) "▶ Resume E$epNum ($savedTimeLabel)" else "▶ Resume E$epNum"
+                                    } else {
+                                        "▶ Play E$epNum"
+                                    }
+                                    Button(
+                                        onClick = {
+                                            val epTitle = buildString {
+                                                append(loaded.name)
+                                                append(" • E$epNum")
+                                                targetEp.name?.takeIf { it.isNotBlank() }?.let { append(" — $it") }
+                                            }
+                                            onPlayEpisode(epTitle, targetEp, firstList, resumeIdx)
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                    ) { Text(label) }
                                 }
                             }
                             else -> Unit
@@ -1770,6 +1984,25 @@ private fun AndroidDetailsDialog(
                             onClick = { libraryStore.toggleBookmark(item, source, "Favorites") },
                             label = { Text(if (inFavorites) "♥" else "♡") },
                         )
+                    }
+
+                    val trailerUrl = loaded?.trailers?.firstOrNull()?.extractorUrl?.takeIf { it.isNotBlank() }
+                    if (trailerUrl != null) {
+                        val detailsContext = LocalContext.current
+                        OutlinedButton(
+                            onClick = {
+                                runCatching {
+                                    detailsContext.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse(trailerUrl)).apply {
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("▶ Watch Trailer")
+                        }
                     }
 
                     loaded?.plot?.takeIf { it.isNotBlank() }?.let { plot ->
@@ -1884,7 +2117,109 @@ private fun AndroidDetailsDialog(
                             }
                         }
 
-                        is MovieLoadResponse -> Unit
+                        is AnimeLoadResponse -> {
+                            val dubStatuses = loaded.episodes.entries
+                                .filter { it.value.isNotEmpty() }
+                                .map { it.key }
+                            if (dubStatuses.isEmpty()) {
+                                Text(
+                                    text = "No episodes available yet for ${loaded.name}.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            } else {
+                                var selectedDub by remember(loaded) { mutableStateOf(dubStatuses.first()) }
+                                val eps = loaded.episodes[selectedDub].orEmpty()
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "Episodes (${eps.size})",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    if (dubStatuses.size > 1) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            dubStatuses.forEach { st ->
+                                                FilterChip(
+                                                    selected = selectedDub == st,
+                                                    onClick = { selectedDub = st },
+                                                    label = { Text(if (st == DubStatus.Dubbed) "Dub" else "Sub") },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    eps.forEachIndexed { idx, ep ->
+                                        val isWatched = libState.watchedEpisodes.contains("${item.url}#$idx")
+                                        val epNum = ep.episode ?: (idx + 1)
+                                        Surface(
+                                            color = if (isWatched) {
+                                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                            } else {
+                                                MaterialTheme.colorScheme.surfaceVariant
+                                            },
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    val epTitle = buildString {
+                                                        append(loaded.name)
+                                                        append(" • E$epNum")
+                                                        ep.name?.takeIf { it.isNotBlank() }?.let { append(" — $it") }
+                                                    }
+                                                    onPlayEpisode(epTitle, ep, eps, idx)
+                                                },
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(12.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            ) {
+                                                Surface(
+                                                    color = if (isWatched) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.background,
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    modifier = Modifier.size(42.dp),
+                                                ) {
+                                                    Box(contentAlignment = Alignment.Center) {
+                                                        Text(
+                                                            text = if (isWatched) "✓" else "E$epNum",
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = if (isWatched) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                                        )
+                                                    }
+                                                }
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = ep.name?.takeIf { it.isNotBlank() } ?: "Episode $epNum",
+                                                        style = MaterialTheme.typography.bodyLarge,
+                                                        fontWeight = FontWeight.Medium,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                    Text(
+                                                        text = "${if (selectedDub == DubStatus.Dubbed) "Dub" else "Sub"} • Episode $epNum",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                }
+                                                Text(
+                                                    text = "▶",
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        is MovieLoadResponse, is LiveStreamLoadResponse -> Unit
 
                         else -> {
                             Text(
@@ -1897,6 +2232,55 @@ private fun AndroidDetailsDialog(
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text("↻ Retry")
+                            }
+                        }
+                    }
+
+                    val actorsList = loaded?.actors.orEmpty().take(12)
+                    if (actorsList.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "Cast",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(actorsList) { actorData ->
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surfaceVariant,
+                                        shape = RoundedCornerShape(10.dp),
+                                    ) {
+                                        Text(
+                                            text = actorData.actor.name,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    val recs = loaded?.recommendations.orEmpty().take(15)
+                    if (recs.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "More Like This",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                items(recs) { rec ->
+                                    PosterCard(
+                                        title = rec.name,
+                                        posterUrl = rec.posterUrl,
+                                        onClick = {
+                                            if (rec.url.isNotBlank()) {
+                                                onOpenItem(rec)
+                                            }
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
@@ -1964,3 +2348,29 @@ private fun PosterCard(
         }
     }
 }
+
+private suspend fun fetchSearchSuggestionsAndroid(query: String): List<String> =
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        val encoded = java.net.URLEncoder.encode(query, "UTF-8")
+        val collected = mutableListOf<String>()
+        for (type in listOf("movie", "series")) {
+            val url = "https://v3-cinemeta.strem.io/catalog/$type/top/search=$encoded.json"
+            runCatching {
+                val req = okhttp3.Request.Builder().url(url).build()
+                AndroidNetworkConfig.sharedOkHttpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val obj = json.parseToJsonElement(resp.body.string()) as? kotlinx.serialization.json.JsonObject ?: return@use
+                    val metas = obj["metas"] as? kotlinx.serialization.json.JsonArray ?: return@use
+                    metas.take(5).forEach { el ->
+                        val name = (el as? kotlinx.serialization.json.JsonObject)
+                            ?.get("name")
+                            ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
+                            ?.trim()
+                        if (!name.isNullOrBlank()) collected.add(name)
+                    }
+                }
+            }
+        }
+        collected.distinctBy { it.lowercase() }.take(6)
+    }

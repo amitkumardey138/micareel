@@ -75,6 +75,13 @@ jobs:
             -replace 'const val CURRENT_VERSION = "[^"]+"', "const val CURRENT_VERSION = `"$ver`"" |
             Set-Content ".\desktopApp\src\jvmMain\kotlin\com\lagradost\cloudstream4\DesktopUpdateChecker.kt" -NoNewline
 
+          $parts = $ver.Split('.')
+          $verCode = ([int]$parts[0] * 10000) + ([int]$parts[1] * 100) + [int]$parts[2]
+          (Get-Content ".\androidApp\build.gradle.kts" -Raw) `
+            -replace 'versionCode\s*=\s*\d+', "versionCode = $verCode" `
+            -replace 'versionName\s*=\s*"[^"]+"', "versionName = `"$ver`"" |
+            Set-Content ".\androidApp\build.gradle.kts" -NoNewline
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:

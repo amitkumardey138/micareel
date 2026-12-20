@@ -304,6 +304,8 @@ internal class MpvPlayerController private constructor(
     var onError: (String) -> Unit = {}
 
     private var eventThread: Thread? = null
+    @Volatile
+    private var pendingSubtitleUrl: String? = null
 
     fun attachWindow(hwnd: Long) {
         if (released.get() || hwnd == 0L) return
@@ -368,6 +370,11 @@ internal class MpvPlayerController private constructor(
                     LibMpvNative.MPV_EVENT_FILE_LOADED -> {
                         onBufferingChanged(false)
                         onPlayingChanged(true)
+                        val pendingSub = pendingSubtitleUrl
+                        pendingSubtitleUrl = null
+                        if (!pendingSub.isNullOrBlank()) {
+                            command("sub-add", pendingSub, "select")
+                        }
                         onFileLoaded()
                     }
                     LibMpvNative.MPV_EVENT_PAUSE -> {
@@ -426,11 +433,9 @@ internal class MpvPlayerController private constructor(
             setStringProperty("start", "none")
         }
 
+        pendingSubtitleUrl = subtitleUrl?.takeIf { it.isNotBlank() }
         setFlagProperty("pause", false)
         command("loadfile", url, "replace")
-        if (!subtitleUrl.isNullOrBlank()) {
-            command("sub-add", subtitleUrl, "select")
-        }
     }
 
     fun stop() {
