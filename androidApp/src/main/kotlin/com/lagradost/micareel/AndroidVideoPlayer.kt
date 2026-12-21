@@ -98,6 +98,7 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
@@ -173,6 +174,7 @@ fun AndroidInbuiltPlayerScreen(
     var isPlaying by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
     var hasReachedReady by remember(activeLink) { mutableStateOf(false) }
+    var retriedCurrentLink by remember(activeLink) { mutableStateOf(false) }
     var playerError by remember { mutableStateOf<String?>(null) }
     var currentTimeMs by remember { mutableLongStateOf(0L) }
     var totalTimeMs by remember { mutableLongStateOf(0L) }
@@ -255,11 +257,12 @@ fun AndroidInbuiltPlayerScreen(
     val exoPlayer = remember(context) {
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                30_000, // minBufferMs
-                90_000, // maxBufferMs
-                2_500,  // bufferForPlaybackMs
-                5_000,  // bufferForPlaybackAfterRebufferMs
+                60_000,  // minBufferMs (60s ahead)
+                180_000, // maxBufferMs (3 min ahead)
+                2_500,   // bufferForPlaybackMs
+                4_000,   // bufferForPlaybackAfterRebufferMs
             )
+            .setBackBuffer(30_000, true) // Keep 30s behind for instant rewind
             .build()
         ExoPlayer.Builder(context)
             .setLoadControl(loadControl)
@@ -350,6 +353,16 @@ fun AndroidInbuiltPlayerScreen(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                val recoverPos = currentTimeMs.coerceAtLeast(exoPlayer.currentPosition.coerceAtLeast(0L))
+                if (hasReachedReady && !retriedCurrentLink) {
+                    retriedCurrentLink = true
+                    isBuffering = true
+                    gestureHudText = "Reconnecting stream..."
+                    exoPlayer.seekTo(recoverPos)
+                    exoPlayer.prepare()
+                    exoPlayer.playWhenReady = true
+                    return
+                }
                 val nextLink = currentLinks.firstOrNull { it.url !in triedUrls }
                 if (nextLink != null) {
                     triedUrls = triedUrls + nextLink.url
@@ -405,6 +418,7 @@ fun AndroidInbuiltPlayerScreen(
             .setDefaultRequestProperties(headers)
         val mediaSourceFactory = DefaultMediaSourceFactory(context)
             .setDataSourceFactory(dataSourceFactory)
+            .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(6))
 
         val mediaItemBuilder = MediaItem.Builder().setUri(activeLink.url)
         if (activeLink.isM3u8) {
