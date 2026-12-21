@@ -175,6 +175,7 @@ fun AndroidInbuiltPlayerScreen(
     var isBuffering by remember { mutableStateOf(true) }
     var hasReachedReady by remember(activeLink) { mutableStateOf(false) }
     var retriedCurrentLink by remember(activeLink) { mutableStateOf(false) }
+    var loadedEpisodeIndex by remember { mutableIntStateOf(request.currentEpisodeIndex) }
     var playerError by remember { mutableStateOf<String?>(null) }
     var currentTimeMs by remember { mutableLongStateOf(0L) }
     var totalTimeMs by remember { mutableLongStateOf(0L) }
@@ -446,15 +447,19 @@ fun AndroidInbuiltPlayerScreen(
             mediaItemBuilder.setSubtitleConfigurations(subConfigs)
         }
 
-        val resumeMs = if (savedPos > 5_000L) savedPos else {
+        val isEpisodeChanged = loadedEpisodeIndex != currentEpIndex
+        val resumeMs = if (isEpisodeChanged) {
+            loadedEpisodeIndex = currentEpIndex
+            request.mediaItem?.let { libraryStore.getSavedPositionMs(it.url, currentEpIndex) } ?: 0L
+        } else if (savedPos > 5_000L) {
+            savedPos
+        } else {
             request.mediaItem?.let { libraryStore.getSavedPositionMs(it.url, currentEpIndex) } ?: 0L
         }
         val mediaSource = mediaSourceFactory.createMediaSource(mediaItemBuilder.build())
         exoPlayer.setMediaSource(mediaSource)
         exoPlayer.prepare()
-        if (resumeMs > 5_000L) {
-            exoPlayer.seekTo(resumeMs)
-        }
+        exoPlayer.seekTo(if (resumeMs > 5_000L) resumeMs else 0L)
         exoPlayer.playbackParameters = PlaybackParameters(playbackSpeed)
         exoPlayer.playWhenReady = true
     }
@@ -469,21 +474,6 @@ fun AndroidInbuiltPlayerScreen(
                 triedUrls = triedUrls + nextLink.url
                 gestureHudText = "Source timed out — trying ${nextLink.name.ifBlank { nextLink.source }} (${triedUrls.size}/${currentLinks.size})"
                 activeLink = nextLink
-            }
-        }
-    }
-
-    LaunchedEffect(nextEpisodeCountdown) {
-        val count = nextEpisodeCountdown ?: return@LaunchedEffect
-        if (count <= 0) {
-            nextEpisodeCountdown = null
-            if (currentEpIndex in 0 until request.episodes.lastIndex) {
-                // Handled below after switchToEpisode is declared
-            }
-        } else {
-            delay(1000)
-            if (nextEpisodeCountdown == count) {
-                nextEpisodeCountdown = count - 1
             }
         }
     }
@@ -519,7 +509,11 @@ fun AndroidInbuiltPlayerScreen(
         activeDialog = AndroidPlayerDialog.None
         isBuffering = true
         playerError = null
+        currentTimeMs = 0L
+        totalTimeMs = 0L
+        seekSliderPos = 0f
         exoPlayer.stop()
+        exoPlayer.seekTo(0L)
         scope.launch {
             runCatching { repository.loadLinks(src, ep.data) }
                 .onSuccess { extracted ->
@@ -550,8 +544,17 @@ fun AndroidInbuiltPlayerScreen(
     }
 
     LaunchedEffect(nextEpisodeCountdown) {
-        if (nextEpisodeCountdown == 0 && currentEpIndex in 0 until request.episodes.lastIndex) {
-            switchToEpisode(currentEpIndex + 1)
+        val count = nextEpisodeCountdown ?: return@LaunchedEffect
+        if (count <= 0) {
+            nextEpisodeCountdown = null
+            if (currentEpIndex in 0 until request.episodes.lastIndex) {
+                switchToEpisode(currentEpIndex + 1)
+            }
+        } else {
+            delay(1000)
+            if (nextEpisodeCountdown == count) {
+                nextEpisodeCountdown = count - 1
+            }
         }
     }
 

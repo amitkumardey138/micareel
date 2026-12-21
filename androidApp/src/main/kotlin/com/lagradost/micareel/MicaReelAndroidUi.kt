@@ -2088,47 +2088,92 @@ private fun AndroidDetailsDialog(
                                                 onPlayEpisode(epTitle, ep, eps, idx)
                                             },
                                     ) {
-                                        Row(
+                                        Column(
                                             modifier = Modifier.padding(12.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
                                         ) {
-                                            Surface(
-                                                color = if (isWatched) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.background,
-                                                shape = RoundedCornerShape(8.dp),
-                                                modifier = Modifier.size(42.dp),
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                                             ) {
-                                                Box(contentAlignment = Alignment.Center) {
+                                                val epThumb = ep.posterUrl?.takeIf { it.isNotBlank() }
+                                                if (epThumb != null) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .width(88.dp)
+                                                            .height(54.dp)
+                                                            .clip(RoundedCornerShape(8.dp)),
+                                                    ) {
+                                                        AsyncImage(
+                                                            model = epThumb,
+                                                            contentDescription = ep.name ?: "Episode $epNum",
+                                                            contentScale = ContentScale.Crop,
+                                                            modifier = Modifier.fillMaxSize(),
+                                                        )
+                                                        if (isWatched) {
+                                                            Surface(
+                                                                color = MaterialTheme.colorScheme.primary,
+                                                                shape = RoundedCornerShape(6.dp),
+                                                                modifier = Modifier.align(Alignment.TopEnd).padding(3.dp),
+                                                            ) {
+                                                                Text(
+                                                                    text = "✓",
+                                                                    color = MaterialTheme.colorScheme.onPrimary,
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                } else {
+                                                    Surface(
+                                                        color = if (isWatched) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.background,
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        modifier = Modifier.size(42.dp),
+                                                    ) {
+                                                        Box(contentAlignment = Alignment.Center) {
+                                                            Text(
+                                                                text = if (isWatched) "✓" else "E$epNum",
+                                                                style = MaterialTheme.typography.labelMedium,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = if (isWatched) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                Column(modifier = Modifier.weight(1f)) {
                                                     Text(
-                                                        text = if (isWatched) "✓" else "E$epNum",
-                                                        style = MaterialTheme.typography.labelMedium,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = if (isWatched) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                                        text = ep.name?.takeIf { it.isNotBlank() } ?: "Episode $epNum",
+                                                        style = MaterialTheme.typography.bodyLarge,
+                                                        fontWeight = FontWeight.Medium,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                    Text(
+                                                        text = buildString {
+                                                            ep.season?.let { append("Season $it • ") }
+                                                            append("Episode $epNum")
+                                                            ep.runTime?.takeIf { it > 0 }?.let { append(" • ${it}m") }
+                                                        },
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                     )
                                                 }
-                                            }
-                                            Column(modifier = Modifier.weight(1f)) {
                                                 Text(
-                                                    text = ep.name?.takeIf { it.isNotBlank() } ?: "Episode $epNum",
-                                                    style = MaterialTheme.typography.bodyLarge,
-                                                    fontWeight = FontWeight.Medium,
-                                                    maxLines = 1,
+                                                    text = "▶",
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                )
+                                            }
+                                            ep.description?.takeIf { it.isNotBlank() }?.let { desc ->
+                                                Text(
+                                                    text = desc.trim(),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 3,
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
-                                                Text(
-                                                    text = buildString {
-                                                        ep.season?.let { append("Season $it • ") }
-                                                        append("Episode $epNum")
-                                                    },
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
                                             }
-                                            Text(
-                                                text = "▶",
-                                                color = MaterialTheme.colorScheme.primary,
-                                                style = MaterialTheme.typography.titleMedium,
-                                            )
                                         }
                                     }
                                 }
@@ -2192,44 +2237,92 @@ private fun AndroidDetailsDialog(
                                                     onPlayEpisode(epTitle, ep, eps, idx)
                                                 },
                                         ) {
-                                            Row(
+                                            Column(
                                                 modifier = Modifier.padding(12.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp),
                                             ) {
-                                                Surface(
-                                                    color = if (isWatched) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.background,
-                                                    shape = RoundedCornerShape(8.dp),
-                                                    modifier = Modifier.size(42.dp),
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                                                 ) {
-                                                    Box(contentAlignment = Alignment.Center) {
+                                                    val epThumb = ep.posterUrl?.takeIf { it.isNotBlank() }
+                                                    if (epThumb != null) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .width(88.dp)
+                                                                .height(54.dp)
+                                                                .clip(RoundedCornerShape(8.dp)),
+                                                        ) {
+                                                            AsyncImage(
+                                                                model = epThumb,
+                                                                contentDescription = ep.name ?: "Episode $epNum",
+                                                                contentScale = ContentScale.Crop,
+                                                                modifier = Modifier.fillMaxSize(),
+                                                            )
+                                                            if (isWatched) {
+                                                                Surface(
+                                                                    color = MaterialTheme.colorScheme.primary,
+                                                                    shape = RoundedCornerShape(6.dp),
+                                                                    modifier = Modifier.align(Alignment.TopEnd).padding(3.dp),
+                                                                ) {
+                                                                    Text(
+                                                                        text = "✓",
+                                                                        color = MaterialTheme.colorScheme.onPrimary,
+                                                                        style = MaterialTheme.typography.labelSmall,
+                                                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
+                                                    } else {
+                                                        Surface(
+                                                            color = if (isWatched) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.background,
+                                                            shape = RoundedCornerShape(8.dp),
+                                                            modifier = Modifier.size(42.dp),
+                                                        ) {
+                                                            Box(contentAlignment = Alignment.Center) {
+                                                                Text(
+                                                                    text = if (isWatched) "✓" else "E$epNum",
+                                                                    style = MaterialTheme.typography.labelMedium,
+                                                                    fontWeight = FontWeight.Bold,
+                                                                    color = if (isWatched) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                    Column(modifier = Modifier.weight(1f)) {
                                                         Text(
-                                                            text = if (isWatched) "✓" else "E$epNum",
-                                                            style = MaterialTheme.typography.labelMedium,
-                                                            fontWeight = FontWeight.Bold,
-                                                            color = if (isWatched) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                                            text = ep.name?.takeIf { it.isNotBlank() } ?: "Episode $epNum",
+                                                            style = MaterialTheme.typography.bodyLarge,
+                                                            fontWeight = FontWeight.Medium,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                        Text(
+                                                            text = buildString {
+                                                                append(if (selectedDub == DubStatus.Dubbed) "Dub" else "Sub")
+                                                                append(" • Episode $epNum")
+                                                                ep.runTime?.takeIf { it > 0 }?.let { append(" • ${it}m") }
+                                                            },
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                         )
                                                     }
-                                                }
-                                                Column(modifier = Modifier.weight(1f)) {
                                                     Text(
-                                                        text = ep.name?.takeIf { it.isNotBlank() } ?: "Episode $epNum",
-                                                        style = MaterialTheme.typography.bodyLarge,
-                                                        fontWeight = FontWeight.Medium,
-                                                        maxLines = 1,
+                                                        text = "▶",
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        style = MaterialTheme.typography.titleMedium,
+                                                    )
+                                                }
+                                                ep.description?.takeIf { it.isNotBlank() }?.let { desc ->
+                                                    Text(
+                                                        text = desc.trim(),
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 3,
                                                         overflow = TextOverflow.Ellipsis,
                                                     )
-                                                    Text(
-                                                        text = "${if (selectedDub == DubStatus.Dubbed) "Dub" else "Sub"} • Episode $epNum",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    )
                                                 }
-                                                Text(
-                                                    text = "▶",
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                    style = MaterialTheme.typography.titleMedium,
-                                                )
                                             }
                                         }
                                     }
