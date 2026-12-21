@@ -353,32 +353,6 @@ fun MicaReelAndroidRoot(
                 )
             }
 
-            if (isExtracting) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color(0x99000000)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {
-                        Column(
-                            modifier = Modifier.padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            CircularProgressIndicator()
-                            Text("Fetching stream links...")
-                            TextButton(onClick = {
-                                extractionJob?.cancel()
-                                extractionJob = null
-                                isExtracting = false
-                            }) {
-                                Text("Cancel")
-                            }
-                        }
-                    }
-                }
-            }
         }
     }
 
@@ -392,14 +366,39 @@ fun MicaReelAndroidRoot(
             onDismiss = { selectedPreview = null },
             onOpenItem = { nextItem -> selectedPreview = nextItem to src },
             onPlayMovie = { title, data ->
-                selectedPreview = null
                 launchStreamExtraction(item, src, title, data)
             },
             onPlayEpisode = { title, ep, allEps, idx ->
-                selectedPreview = null
                 launchStreamExtraction(item, src, title, ep.data, allEps, idx)
             },
         )
+    }
+
+    if (isExtracting) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0x99000000)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {
+                Column(
+                    modifier = Modifier.padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    CircularProgressIndicator()
+                    Text("Fetching stream links...")
+                    TextButton(onClick = {
+                        extractionJob?.cancel()
+                        extractionJob = null
+                        isExtracting = false
+                    }) {
+                        Text("Cancel")
+                    }
+                }
+            }
+        }
     }
 
     // Stream Picker dialog
