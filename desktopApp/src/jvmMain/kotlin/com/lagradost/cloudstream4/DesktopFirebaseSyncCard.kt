@@ -212,6 +212,32 @@ fun DesktopFirebaseSyncCard(
             status?.let { msg ->
                 Text(msg, style = MaterialTheme.typography.bodySmall)
             }
+
+            OutlinedButton(
+                onClick = {
+                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        val fallback = "https://asiafilm.org/4/49c903465e0186fddc9f8ada5bc39f55"
+                        val adUrl = runCatching {
+                            val req = okhttp3.Request.Builder()
+                                .url("https://micareel.github.io/micareel/support.json")
+                                .build()
+                            DesktopNetworkConfig.sharedOkHttpClient.newCall(req).execute().use { resp ->
+                                if (!resp.isSuccessful) return@runCatching fallback
+                                val obj = Json.parseToJsonElement(resp.body.string()) as? JsonObject
+                                    ?: return@runCatching fallback
+                                val enabled = (obj["enabled"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: true
+                                if (!enabled) return@runCatching null
+                                (obj["url"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() } ?: fallback
+                            }
+                        }.getOrDefault(fallback)
+                        if (!adUrl.isNullOrBlank() && java.awt.Desktop.isDesktopSupported()) {
+                            runCatching { java.awt.Desktop.getDesktop().browse(java.net.URI(adUrl)) }
+                        }
+                    }
+                },
+            ) {
+                Text("🎬 Watch Ad to Support")
+            }
         }
     }
 }

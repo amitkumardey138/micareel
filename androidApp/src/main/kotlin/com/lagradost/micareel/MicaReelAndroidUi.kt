@@ -767,6 +767,25 @@ fun MicaReelAndroidRoot(
                     ) {
                         Text("♥ Buy Me a Coffee")
                     }
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                val adUrl = resolveSupportAdUrlAndroid()
+                                if (!adUrl.isNullOrBlank()) {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW, Uri.parse(adUrl)).apply {
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("🎬 Watch Ad to Support")
+                    }
                 }
             },
             confirmButton = {
@@ -2373,4 +2392,22 @@ private suspend fun fetchSearchSuggestionsAndroid(query: String): List<String> =
             }
         }
         collected.distinctBy { it.lowercase() }.take(6)
+    }
+
+private suspend fun resolveSupportAdUrlAndroid(): String? =
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val fallback = "https://asiafilm.org/4/49c903465e0186fddc9f8ada5bc39f55"
+        runCatching {
+            val req = okhttp3.Request.Builder()
+                .url("https://micareel.github.io/micareel/support.json")
+                .build()
+            AndroidNetworkConfig.sharedOkHttpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching fallback
+                val obj = kotlinx.serialization.json.Json.parseToJsonElement(resp.body.string())
+                    as? kotlinx.serialization.json.JsonObject ?: return@runCatching fallback
+                val enabled = (obj["enabled"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: true
+                if (!enabled) return@runCatching null
+                (obj["url"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.takeIf { it.isNotBlank() } ?: fallback
+            }
+        }.getOrDefault(fallback)
     }
