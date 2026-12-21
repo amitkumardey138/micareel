@@ -95,6 +95,7 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -171,6 +172,7 @@ fun AndroidInbuiltPlayerScreen(
 
     var isPlaying by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
+    var hasReachedReady by remember(activeLink) { mutableStateOf(false) }
     var playerError by remember { mutableStateOf<String?>(null) }
     var currentTimeMs by remember { mutableLongStateOf(0L) }
     var totalTimeMs by remember { mutableLongStateOf(0L) }
@@ -251,7 +253,17 @@ fun AndroidInbuiltPlayerScreen(
     }
 
     val exoPlayer = remember(context) {
-        ExoPlayer.Builder(context).build()
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                30_000, // minBufferMs
+                90_000, // maxBufferMs
+                2_500,  // bufferForPlaybackMs
+                5_000,  // bufferForPlaybackAfterRebufferMs
+            )
+            .build()
+        ExoPlayer.Builder(context)
+            .setLoadControl(loadControl)
+            .build()
     }
 
     LaunchedEffect(sleepTimerMinutes) {
@@ -320,6 +332,7 @@ fun AndroidInbuiltPlayerScreen(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
                 if (playbackState == Player.STATE_READY) {
+                    hasReachedReady = true
                     playerError = null
                     totalTimeMs = exoPlayer.duration.coerceAtLeast(0L)
                 }
@@ -432,11 +445,11 @@ fun AndroidInbuiltPlayerScreen(
         exoPlayer.playWhenReady = true
     }
 
-    // Auto-skip hung/dead sources that stay stuck buffering for >15 seconds
-    LaunchedEffect(activeLink, isBuffering) {
-        if (!isBuffering || playerError != null) return@LaunchedEffect
+    // Auto-skip hung/dead sources ONLY if the source never started playing within 15 seconds
+    LaunchedEffect(activeLink, hasReachedReady, playerError) {
+        if (hasReachedReady || playerError != null) return@LaunchedEffect
         delay(15_000)
-        if (isBuffering && playerError == null && exoPlayer.playbackState == Player.STATE_BUFFERING) {
+        if (!hasReachedReady && playerError == null && exoPlayer.playbackState == Player.STATE_BUFFERING) {
             val nextLink = currentLinks.firstOrNull { it.url !in triedUrls }
             if (nextLink != null) {
                 triedUrls = triedUrls + nextLink.url

@@ -507,18 +507,19 @@ fun DesktopInbuiltPlayerScreen(
         }
     }
 
-    // Auto-skip hung/dead sources that fail to load or stay stuck buffering for >15s
-    LaunchedEffect(activeLink, fileLoaded, isBuffering, playerError) {
-        if (playerError != null || (fileLoaded && !isBuffering)) return@LaunchedEffect
+    // Auto-skip hung/dead sources ONLY if the initial load never completes within 15s
+    // (Never interrupt or switch sources during normal mid-video buffering!)
+    LaunchedEffect(activeLink, fileLoaded, playerError) {
+        if (playerError != null || fileLoaded) return@LaunchedEffect
         delay(15_000)
-        if (playerError == null && (!fileLoaded || isBuffering)) {
+        if (playerError == null && !fileLoaded) {
             val nextLink = currentLinks.firstOrNull { it.url !in triedUrls }
             if (nextLink != null) {
                 triedUrls = triedUrls + nextLink.url
                 isBuffering = true
                 fallbackNotice = "Source timed out — trying ${nextLink.name.ifBlank { nextLink.source }} (${triedUrls.size}/${currentLinks.size})..."
                 activeLink = nextLink
-            } else if (!fileLoaded) {
+            } else {
                 isBuffering = false
                 isPlaying = false
                 fallbackNotice = null
