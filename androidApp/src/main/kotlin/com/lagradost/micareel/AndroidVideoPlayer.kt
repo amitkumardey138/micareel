@@ -175,6 +175,7 @@ fun AndroidInbuiltPlayerScreen(
     var isBuffering by remember { mutableStateOf(true) }
     var hasReachedReady by remember(activeLink) { mutableStateOf(false) }
     var retriedCurrentLink by remember(activeLink) { mutableStateOf(false) }
+    var autoEnglishApplied by remember(activeLink) { mutableStateOf(false) }
     var loadedEpisodeIndex by remember { mutableIntStateOf(request.currentEpisodeIndex) }
     var playerError by remember { mutableStateOf<String?>(null) }
     var currentTimeMs by remember { mutableLongStateOf(0L) }
@@ -327,6 +328,25 @@ fun AndroidInbuiltPlayerScreen(
         }
         audioTracks = aList
         subtitleTracks = sList
+        if (!autoEnglishApplied && sList.isNotEmpty()) {
+            val eng = sList.firstOrNull { opt ->
+                val lower = opt.label.lowercase()
+                lower.contains("english") ||
+                    Regex("""\b(en|eng)\b""").containsMatchIn(lower)
+            }
+            if (eng != null) {
+                autoEnglishApplied = true
+                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                    .buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                    .setOverrideForType(
+                        TrackSelectionOverride(eng.group.mediaTrackGroup, eng.trackIndex)
+                    )
+                    .build()
+                subtitlesDisabled = false
+                return
+            }
+        }
         subtitlesDisabled = exoPlayer.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
     }
 
@@ -531,7 +551,10 @@ fun AndroidInbuiltPlayerScreen(
                         }
                         currentLinks = extracted.links
                         currentSubtitles = extracted.subtitles
-                        activeSubtitle = extracted.subtitles.firstOrNull()
+                        activeSubtitle = extracted.subtitles.firstOrNull {
+                            val l = it.lang.lowercase()
+                            l.contains("english") || Regex("""\b(en|eng)\b""").containsMatchIn(l)
+                        } ?: extracted.subtitles.firstOrNull()
                         triedUrls = setOf(first.url)
                         activeLink = first
                     }
@@ -608,13 +631,20 @@ fun AndroidInbuiltPlayerScreen(
             .pointerInput(isLocked) {
                 var startX = 0f
                 var volAcc = 0f
+                var gestureAllowed = false
                 detectVerticalDragGestures(
                     onDragStart = { offset ->
+                        val edgeX = size.width * 0.08f
+                        val topEdge = size.height * 0.10f
+                        val bottomEdge = size.height * 0.86f
+                        gestureAllowed = !isLocked &&
+                            offset.x in edgeX..(size.width - edgeX) &&
+                            offset.y in topEdge..bottomEdge
                         startX = offset.x
                         volAcc = 0f
                     },
                     onVerticalDrag = { _, dragAmount ->
-                        if (isLocked) return@detectVerticalDragGestures
+                        if (isLocked || !gestureAllowed) return@detectVerticalDragGestures
                         val halfWidth = size.width / 2f
                         val deltaFrac = -dragAmount / (size.height.coerceAtLeast(400) * 0.6f)
                         if (startX < halfWidth) {
@@ -647,15 +677,22 @@ fun AndroidInbuiltPlayerScreen(
                 var startPosMs = 0L
                 var dragDeltaPx = 0f
                 var targetMs = 0L
+                var gestureAllowed = false
                 detectHorizontalDragGestures(
-                    onDragStart = {
-                        if (isLocked) return@detectHorizontalDragGestures
+                    onDragStart = { offset ->
+                        val edgeX = size.width * 0.08f
+                        val topEdge = size.height * 0.10f
+                        val bottomEdge = size.height * 0.86f
+                        gestureAllowed = !isLocked &&
+                            offset.x in edgeX..(size.width - edgeX) &&
+                            offset.y in topEdge..bottomEdge
+                        if (!gestureAllowed) return@detectHorizontalDragGestures
                         startPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
                         dragDeltaPx = 0f
                         targetMs = startPosMs
                     },
                     onHorizontalDrag = { _, dragAmount ->
-                        if (isLocked) return@detectHorizontalDragGestures
+                        if (isLocked || !gestureAllowed) return@detectHorizontalDragGestures
                         dragDeltaPx += dragAmount
                         val dur = exoPlayer.duration.coerceAtLeast(totalTimeMs).coerceAtLeast(1L)
                         // Full screen width swipe = ~90 seconds seek (smooth & precise)

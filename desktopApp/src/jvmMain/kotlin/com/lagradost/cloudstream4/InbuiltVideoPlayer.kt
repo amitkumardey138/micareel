@@ -349,6 +349,10 @@ fun DesktopInbuiltPlayerScreen(
         fileLoaded = false
         isBuffering = true
         playerError = null
+        currentTimeMs = 0L
+        totalTimeMs = 0L
+        seekSliderPos = 0f
+        lastKnownPlayingPosMs = 0L
         mpvController?.stop()
 
         scope.launch {
@@ -368,7 +372,10 @@ fun DesktopInbuiltPlayerScreen(
                         }
                         currentLinks = extracted.links
                         currentSubtitles = extracted.subtitles
-                        activeSubtitle = extracted.subtitles.firstOrNull()
+                        activeSubtitle = extracted.subtitles.firstOrNull {
+                            val l = it.lang.lowercase()
+                            l.contains("english") || Regex("""\b(en|eng)\b""").containsMatchIn(l)
+                        } ?: extracted.subtitles.firstOrNull()
                         triedUrls = setOf(first.url)
                         fallbackNotice = null
                         activeLink = first
@@ -428,9 +435,15 @@ fun DesktopInbuiltPlayerScreen(
                 if (preferredSubLang.equals("Off", ignoreCase = true)) {
                     mp.setSubtitleTrack(-1)
                     currentSubTrack = -1
-                } else if (!preferredSubLang.equals("Auto", ignoreCase = true)) {
-                    val match = sTracks.firstOrNull {
-                        it.displayName().contains(preferredSubLang, ignoreCase = true)
+                } else {
+                    val targetLang = if (preferredSubLang.equals("Auto", ignoreCase = true)) "English" else preferredSubLang
+                    val match = sTracks.firstOrNull { track ->
+                        val lower = track.displayName().lowercase()
+                        if (targetLang.equals("English", ignoreCase = true)) {
+                            lower.contains("english") || Regex("""\b(en|eng)\b""").containsMatchIn(lower)
+                        } else {
+                            lower.contains(targetLang.lowercase())
+                        }
                     }
                     if (match != null) {
                         mp.setSubtitleTrack(match.id)

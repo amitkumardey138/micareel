@@ -237,7 +237,10 @@ fun MicaReelAndroidRoot(
                             links = extracted.links,
                             subtitles = extracted.subtitles,
                             initialLink = link,
-                            initialSubtitle = extracted.subtitles.firstOrNull(),
+                            initialSubtitle = extracted.subtitles.firstOrNull {
+                                val l = it.lang.lowercase()
+                                l.contains("english") || Regex("""\b(en|eng)\b""").containsMatchIn(l)
+                            } ?: extracted.subtitles.firstOrNull(),
                             seriesName = item.name,
                             episodes = episodes,
                             currentEpisodeIndex = epIndex,
@@ -2097,80 +2100,78 @@ private fun AndroidDetailsDialog(
                                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                             ) {
                                                 val epThumb = ep.posterUrl?.takeIf { it.isNotBlank() }
-                                                if (epThumb != null) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .width(88.dp)
-                                                            .height(54.dp)
-                                                            .clip(RoundedCornerShape(8.dp)),
-                                                    ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .width(124.dp)
+                                                        .height(70.dp)
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .background(if (isWatched) MaterialTheme.colorScheme.primary.copy(alpha = 0.25f) else Color(0xFF1A1D28)),
+                                                ) {
+                                                    if (epThumb != null) {
                                                         AsyncImage(
                                                             model = epThumb,
                                                             contentDescription = ep.name ?: "Episode $epNum",
                                                             contentScale = ContentScale.Crop,
                                                             modifier = Modifier.fillMaxSize(),
                                                         )
-                                                        if (isWatched) {
-                                                            Surface(
-                                                                color = MaterialTheme.colorScheme.primary,
-                                                                shape = RoundedCornerShape(6.dp),
-                                                                modifier = Modifier.align(Alignment.TopEnd).padding(3.dp),
-                                                            ) {
-                                                                Text(
-                                                                    text = "✓",
-                                                                    color = MaterialTheme.colorScheme.onPrimary,
-                                                                    style = MaterialTheme.typography.labelSmall,
-                                                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
-                                                                )
-                                                            }
-                                                        }
+                                                    } else {
+                                                        Text(
+                                                            text = "E$epNum",
+                                                            style = MaterialTheme.typography.titleMedium,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = Color(0x88FFFFFF),
+                                                            modifier = Modifier.align(Alignment.TopStart).padding(6.dp),
+                                                        )
                                                     }
-                                                } else {
                                                     Surface(
-                                                        color = if (isWatched) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.background,
-                                                        shape = RoundedCornerShape(8.dp),
-                                                        modifier = Modifier.size(42.dp),
+                                                        color = Color(0x99000000),
+                                                        shape = RoundedCornerShape(999.dp),
+                                                        modifier = Modifier.size(30.dp).align(Alignment.Center),
                                                     ) {
                                                         Box(contentAlignment = Alignment.Center) {
+                                                            Text("▶", color = Color.White, style = MaterialTheme.typography.labelSmall)
+                                                        }
+                                                    }
+                                                    if (isWatched) {
+                                                        Surface(
+                                                            color = MaterialTheme.colorScheme.primary,
+                                                            shape = RoundedCornerShape(6.dp),
+                                                            modifier = Modifier.align(Alignment.TopEnd).padding(4.dp),
+                                                        ) {
                                                             Text(
-                                                                text = if (isWatched) "✓" else "E$epNum",
-                                                                style = MaterialTheme.typography.labelMedium,
-                                                                fontWeight = FontWeight.Bold,
-                                                                color = if (isWatched) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                                                text = "✓",
+                                                                color = MaterialTheme.colorScheme.onPrimary,
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
                                                             )
                                                         }
                                                     }
                                                 }
-                                                Column(modifier = Modifier.weight(1f)) {
+                                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                                     Text(
-                                                        text = ep.name?.takeIf { it.isNotBlank() } ?: "Episode $epNum",
-                                                        style = MaterialTheme.typography.bodyLarge,
-                                                        fontWeight = FontWeight.Medium,
-                                                        maxLines = 1,
+                                                        text = "$epNum. ${ep.name?.takeIf { it.isNotBlank() } ?: "Episode $epNum"}",
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 2,
                                                         overflow = TextOverflow.Ellipsis,
                                                     )
                                                     Text(
                                                         text = buildString {
-                                                            ep.season?.let { append("Season $it • ") }
-                                                            append("Episode $epNum")
+                                                            ep.season?.let { append("S$it • ") }
+                                                            append("Ep $epNum")
                                                             ep.runTime?.takeIf { it > 0 }?.let { append(" • ${it}m") }
                                                         },
                                                         style = MaterialTheme.typography.labelSmall,
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                     )
                                                 }
-                                                Text(
-                                                    text = "▶",
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                    style = MaterialTheme.typography.titleMedium,
-                                                )
                                             }
                                             ep.description?.takeIf { it.isNotBlank() }?.let { desc ->
                                                 Text(
                                                     text = desc.trim(),
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 3,
+                                                    maxLines = 4,
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
                                             }
