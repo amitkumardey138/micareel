@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -22,13 +23,20 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.lagradost.cloudstream4.compose.WhiteButton
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import java.awt.Desktop
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
@@ -40,6 +48,25 @@ import java.net.URI
 object DonationConfig {
     const val BUY_ME_A_COFFEE_URL = "https://buymeacoffee.com/bughimer"
     const val DISCORD_URL = "https://discord.gg/eZ4xN6TCF"
+    const val MONTHLY_GOAL_USD = 200
+    const val MONTHLY_RAISED_USD = 0
+}
+
+private suspend fun resolveDesktopSupportAdUrl(): String? {
+    val fallback = "https://asiafilm.org/4/49c903465e0186fddc9f8ada5bc39f55"
+    return runCatching {
+        val req = okhttp3.Request.Builder()
+            .url("https://micareel.github.io/micareel/support.json")
+            .build()
+        DesktopNetworkConfig.sharedOkHttpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@runCatching fallback
+            val obj = Json.parseToJsonElement(resp.body.string()) as? JsonObject
+                ?: return@runCatching fallback
+            val enabled = (obj["enabled"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: true
+            if (!enabled) return@runCatching null
+            (obj["url"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() } ?: fallback
+        }
+    }.getOrDefault(fallback)
 }
 
 /**
@@ -97,6 +124,10 @@ fun DonateDialog(
     onDismissForever: (() -> Unit)? = null,
 ) {
     var statusMessage by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val raised = DonationConfig.MONTHLY_RAISED_USD
+    val goal = DonationConfig.MONTHLY_GOAL_USD
+    val progress = (raised.toFloat() / goal.toFloat()).coerceIn(0f, 1f)
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -130,10 +161,47 @@ fun DonateDialog(
                 }
 
                 Text(
-                    text = "MicaReel is free and built for Windows 11. If you enjoy using it, you can support ongoing development via Buy Me a Coffee.",
+                    text = "We need \$$goal/month to support development and keep MicaReel free. Can't donate? You can support us for free by watching an ad!",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Monthly Goal",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = "\$$raised / \$$goal (${(progress * 100).toInt()}%)",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        LinearProgressIndicator(
+                            progress = { progress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(8.dp)
+                                .clip(RoundedCornerShape(999.dp)),
+                        )
+                    }
+                }
 
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -149,7 +217,27 @@ fun DonateDialog(
                         },
                         shape = RoundedCornerShape(10.dp),
                     ) {
-                        Text("Buy Me a Coffee")
+                        Text("☕ Buy Me a Coffee")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch(Dispatchers.IO) {
+                                val adUrl = resolveDesktopSupportAdUrl()
+                                if (!adUrl.isNullOrBlank()) {
+                                    val opened = openDonationUrl(adUrl)
+                                    statusMessage = if (opened) {
+                                        "Opened support ad in browser. Thank you!"
+                                    } else {
+                                        "Could not open browser"
+                                    }
+                                } else {
+                                    statusMessage = "Support ad is currently unavailable"
+                                }
+                            }
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Text("🎬 Watch Ad")
                     }
                     OutlinedButton(
                         onClick = {
@@ -161,19 +249,7 @@ fun DonateDialog(
                         },
                         shape = RoundedCornerShape(10.dp),
                     ) {
-                        Text("Discord (Issues & Help)")
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            statusMessage = if (copyDonationText(DonationConfig.BUY_ME_A_COFFEE_URL)) {
-                                "Buy Me a Coffee link copied to clipboard"
-                            } else {
-                                "Could not access clipboard"
-                            }
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                    ) {
-                        Text("Copy Link")
+                        Text("Discord")
                     }
                 }
 
@@ -200,7 +276,7 @@ fun DonateDialog(
                         }
                     }
                     TextButton(onClick = onDismiss) {
-                        Text(if (onDismissForever != null) "Maybe later" else "Close")
+                        Text("Maybe Later")
                     }
                 }
             }

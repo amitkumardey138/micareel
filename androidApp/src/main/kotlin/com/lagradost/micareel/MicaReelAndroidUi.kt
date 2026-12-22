@@ -803,30 +803,89 @@ fun MicaReelAndroidRoot(
     }
 
     if (showDonateDialog) {
+        val monthlyGoalUsd = 200
+        val monthlyRaisedUsd = 0
+        val donateProgress = (monthlyRaisedUsd.toFloat() / monthlyGoalUsd.toFloat()).coerceIn(0f, 1f)
         AlertDialog(
             onDismissRequest = { showDonateDialog = false },
             title = { Text("♥ Support MicaReel") },
             text = {
-                Text(
-                    "MicaReel is completely free & open-source with zero ads. If you enjoy using it on Android & Windows, consider buying a coffee to support development!",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showDonateDialog = false
-                        runCatching {
-                            context.startActivity(
-                                Intent(Intent.ACTION_VIEW, Uri.parse("https://buymeacoffee.com/bughimer"))
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        "We need \$$monthlyGoalUsd/month to support development and keep MicaReel free. Can't pay? You can support us for free by watching an ad!",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Monthly Goal",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = "\$$monthlyRaisedUsd / \$$monthlyGoalUsd (${(donateProgress * 100).toInt()}%)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                            LinearProgressIndicator(
+                                progress = { donateProgress },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(8.dp)
+                                    .clip(RoundedCornerShape(999.dp)),
                             )
                         }
-                    },
-                ) {
-                    Text("☕ Buy Me a Coffee")
+                    }
+                    Button(
+                        onClick = {
+                            showDonateDialog = false
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW, Uri.parse("https://buymeacoffee.com/bughimer"))
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("☕ Buy Me a Coffee")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            showDonateDialog = false
+                            scope.launch {
+                                val adUrl = resolveSupportAdUrlAndroid()
+                                if (!adUrl.isNullOrBlank()) {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW, Uri.parse(adUrl)).apply {
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("🎬 Watch Ad")
+                    }
                 }
             },
-            dismissButton = {
+            confirmButton = {
                 TextButton(onClick = { showDonateDialog = false }) {
                     Text("Maybe Later")
                 }
