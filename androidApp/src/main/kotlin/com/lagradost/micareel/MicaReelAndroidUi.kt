@@ -55,6 +55,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -329,6 +330,7 @@ fun MicaReelAndroidRoot(
                         sources = sources,
                         onSelectSource = { activeSource = it },
                         refreshNonce = homeRefreshNonce,
+                        onRefresh = { homeRefreshNonce++ },
                         mediaRepo = mediaRepo,
                         libraryState = libraryState,
                         onItemClick = { item, src -> selectedPreview = item to src },
@@ -887,12 +889,14 @@ fun MicaReelAndroidRoot(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AndroidHomeScreen(
     source: AndroidSource,
     sources: List<AndroidSource>,
     onSelectSource: (AndroidSource) -> Unit,
     refreshNonce: Int,
+    onRefresh: () -> Unit,
     mediaRepo: AndroidMediaRepository,
     libraryState: AndroidLibraryState,
     onItemClick: (SearchResponse, AndroidSource) -> Unit,
@@ -904,6 +908,7 @@ private fun AndroidHomeScreen(
     var categoryPage by remember(source, selectedCategory) { mutableIntStateOf(1) }
     var categoryLoading by remember(source, selectedCategory) { mutableStateOf(false) }
     var loading by remember(source) { mutableStateOf(true) }
+    var isPullRefreshing by remember(source) { mutableStateOf(false) }
     var loadingMore by remember(source) { mutableStateOf(false) }
     var loadingSectionName by remember(source) { mutableStateOf<String?>(null) }
     val sectionPages = remember(source) { androidx.compose.runtime.mutableStateMapOf<String, Int>() }
@@ -930,10 +935,12 @@ private fun AndroidHomeScreen(
                     }
                 }
                 loading = false
+                isPullRefreshing = false
             }
             .onFailure { err ->
                 if (rows.isEmpty()) errorMsg = err.message ?: "Failed to load home"
                 loading = false
+                isPullRefreshing = false
             }
     }
 
@@ -988,56 +995,80 @@ private fun AndroidHomeScreen(
 
         val activeCat = selectedCategory
         if (activeCat != null) {
-            if (categoryLoading && categoryItems.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
-                }
-            } else if (categoryItems.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                    Text("No items found in $activeCat", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 110.dp),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    items(categoryItems) { item ->
-                        PosterCard(
-                            title = item.name,
-                            posterUrl = item.posterUrl,
-                            onClick = { onItemClick(item, source) },
-                        )
+            PullToRefreshBox(
+                isRefreshing = categoryLoading && categoryItems.isNotEmpty(),
+                onRefresh = {
+                    if (!categoryLoading) {
+                        categoryLoading = true
+                        categoryPage = 1
+                        homeScope.launch {
+                            val loaded = mediaRepo.loadSectionPage(source, activeCat, 1)
+                            categoryItems = loaded.ifEmpty {
+                                rows.firstOrNull { it.name.equals(activeCat, ignoreCase = true) }?.list.orEmpty()
+                            }
+                            categoryLoading = false
+                        }
                     }
-                    item {
-                        Card(
-                            shape = RoundedCornerShape(10.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .aspectRatio(2f / 3f)
-                                .clickable(enabled = !categoryLoading) {
-                                    val nextPage = categoryPage + 1
-                                    categoryLoading = true
-                                    homeScope.launch {
-                                        val more = mediaRepo.loadSectionPage(source, activeCat, nextPage)
-                                        if (more.isNotEmpty()) {
-                                            categoryPage = nextPage
-                                            categoryItems = (categoryItems + more).distinctBy { it.url }
+                },
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            ) {
+                if (categoryLoading && categoryItems.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator()
+                    }
+                } else if (categoryItems.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("No items found in $activeCat", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = 110.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        items(categoryItems) { item ->
+                            PosterCard(
+                                title = item.name,
+                                posterUrl = item.posterUrl,
+                                onClick = { onItemClick(item, source) },
+                            )
+                        }
+                        item {
+                            Card(
+                                shape = RoundedCornerShape(10.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(2f / 3f)
+                                    .clickable(enabled = !categoryLoading) {
+                                        val nextPage = categoryPage + 1
+                                        categoryLoading = true
+                                        homeScope.launch {
+                                            val more = mediaRepo.loadSectionPage(source, activeCat, nextPage)
+                                            if (more.isNotEmpty()) {
+                                                categoryPage = nextPage
+                                                categoryItems = (categoryItems + more).distinctBy { it.url }
+                                            }
+                                            categoryLoading = false
                                         }
-                                        categoryLoading = false
-                                    }
-                                },
-                        ) {
-                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                if (categoryLoading) {
-                                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
-                                } else {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Text("+", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
-                                        Text("Load More", style = MaterialTheme.typography.labelMedium)
+                                    },
+                            ) {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    if (categoryLoading) {
+                                        CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Text("+", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
+                                            Text("Load More", style = MaterialTheme.typography.labelMedium)
+                                        }
                                     }
                                 }
                             }
@@ -1048,35 +1079,72 @@ private fun AndroidHomeScreen(
             return@Column
         }
 
-        if (loading && rows.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
-            }
-            return@Column
-        }
-
-        if (errorMsg != null && rows.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                Text(errorMsg.orEmpty(), color = MaterialTheme.colorScheme.error)
-            }
-            return@Column
-        }
-
-        if (!loading && rows.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                Text(
-                    text = "No home rows returned by ${source.displayName}. Try Search or switch provider.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            return@Column
-        }
-
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
+        PullToRefreshBox(
+            isRefreshing = isPullRefreshing,
+            onRefresh = {
+                isPullRefreshing = true
+                onRefresh()
+            },
+            modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
+            when {
+                loading && rows.isEmpty() -> {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator()
+                    }
+                }
+                errorMsg != null && rows.isEmpty() -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text(errorMsg.orEmpty(), color = MaterialTheme.colorScheme.error)
+                            OutlinedButton(onClick = {
+                                isPullRefreshing = true
+                                onRefresh()
+                            }) {
+                                Text("↻ Refresh")
+                            }
+                        }
+                    }
+                }
+                !loading && rows.isEmpty() -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text(
+                                text = "No home rows returned by ${source.displayName}. Try Search or switch provider.",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            OutlinedButton(onClick = {
+                                isPullRefreshing = true
+                                onRefresh()
+                            }) {
+                                Text("↻ Refresh")
+                            }
+                        }
+                    }
+                }
+                else -> LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                ) {
         val featured = rows.firstOrNull()?.list?.firstOrNull()
         if (featured != null) {
             item {
@@ -1274,8 +1342,17 @@ private fun AndroidHomeScreen(
                 }
             }
         }
+                }
+            }
+        }
     }
-    }
+}
+
+private object AndroidSearchCache {
+    var query: String = ""
+    var submittedQuery: String = ""
+    var sourceIdsKey: String = ""
+    var results: List<AndroidTaggedSearchResult> = emptyList()
 }
 
 @Composable
@@ -1295,25 +1372,31 @@ private fun AndroidSearchScreen(
                 .filter { it.isNotBlank() }
         )
     }
-    var query by remember { mutableStateOf("") }
-    var submittedQuery by remember { mutableStateOf("") }
+    var query by remember { mutableStateOf(AndroidSearchCache.query) }
+    var submittedQuery by remember { mutableStateOf(AndroidSearchCache.submittedQuery) }
     var suggestions by remember { mutableStateOf<List<String>>(emptyList()) }
-    var results by remember { mutableStateOf<List<AndroidTaggedSearchResult>>(emptyList()) }
+    var results by remember { mutableStateOf(AndroidSearchCache.results) }
     var searching by remember { mutableStateOf(false) }
 
     fun submitQuery(raw: String) {
         val trimmed = raw.trim()
         query = trimmed
         submittedQuery = trimmed
+        AndroidSearchCache.query = trimmed
+        AndroidSearchCache.submittedQuery = trimmed
         suggestions = emptyList()
         if (trimmed.isNotBlank()) {
             val updated = (listOf(trimmed) + recentSearches.filterNot { it.equals(trimmed, ignoreCase = true) }).take(10)
             recentSearches = updated
             prefs.edit().putString("android_recent_searches", updated.joinToString("\n")).apply()
+        } else {
+            AndroidSearchCache.results = emptyList()
+            results = emptyList()
         }
     }
 
     LaunchedEffect(query, submittedQuery) {
+        AndroidSearchCache.query = query
         val trimmed = query.trim()
         if (trimmed.length < 2 || trimmed == submittedQuery) {
             suggestions = emptyList()
@@ -1326,12 +1409,25 @@ private fun AndroidSearchScreen(
     LaunchedEffect(submittedQuery, sources) {
         if (submittedQuery.isBlank()) {
             results = emptyList()
+            AndroidSearchCache.results = emptyList()
+            searching = false
+            return@LaunchedEffect
+        }
+        val sourcesKey = sources.joinToString(",") { it.id }
+        if (submittedQuery == AndroidSearchCache.submittedQuery &&
+            sourcesKey == AndroidSearchCache.sourceIdsKey &&
+            AndroidSearchCache.results.isNotEmpty()
+        ) {
+            results = AndroidSearchCache.results
             searching = false
             return@LaunchedEffect
         }
         searching = true
+        AndroidSearchCache.submittedQuery = submittedQuery
+        AndroidSearchCache.sourceIdsKey = sourcesKey
         mediaRepo.searchAllSourcesFlow(submittedQuery, sources).collect { list ->
             results = list
+            AndroidSearchCache.results = list
         }
         searching = false
     }

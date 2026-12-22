@@ -536,6 +536,17 @@ fun DesktopHomeScreen(
     }
 }
 
+private object DesktopSearchUiCache {
+    var query: String = ""
+    var searchAllSources: Boolean = false
+    var results: List<TaggedSearchResult> = emptyList()
+    var hasSearched: Boolean = false
+    var error: String? = null
+    var filter: SearchTypeFilter = SearchTypeFilter.All
+    var lastSourceId: String? = null
+    var lastSearchAllSources: Boolean = false
+}
+
 @Composable
 fun DesktopSearchScreen(
     repository: DesktopMediaRepository,
@@ -548,16 +559,25 @@ fun DesktopSearchScreen(
     initialQuery: String? = null,
     onConsumeInitialQuery: () -> Unit = {},
 ) {
-    var query by remember { mutableStateOf("") }
-    var searchAllSources by remember { mutableStateOf(false) }
-    var results by remember { mutableStateOf<List<TaggedSearchResult>>(emptyList()) }
+    var query by remember { mutableStateOf(DesktopSearchUiCache.query) }
+    var searchAllSources by remember { mutableStateOf(DesktopSearchUiCache.searchAllSources) }
+    var results by remember { mutableStateOf(DesktopSearchUiCache.results) }
     var loading by remember { mutableStateOf(false) }
     var remainingSources by remember { mutableStateOf(0) }
-    var hasSearched by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var filter by remember { mutableStateOf(SearchTypeFilter.All) }
+    var hasSearched by remember { mutableStateOf(DesktopSearchUiCache.hasSearched) }
+    var error by remember { mutableStateOf(DesktopSearchUiCache.error) }
+    var filter by remember { mutableStateOf(DesktopSearchUiCache.filter) }
     var searchJob by remember { mutableStateOf<Job?>(null) }
     var skipNextClear by remember { mutableStateOf(false) }
+
+    LaunchedEffect(query, searchAllSources, results, hasSearched, error, filter) {
+        DesktopSearchUiCache.query = query
+        DesktopSearchUiCache.searchAllSources = searchAllSources
+        DesktopSearchUiCache.results = results
+        DesktopSearchUiCache.hasSearched = hasSearched
+        DesktopSearchUiCache.error = error
+        DesktopSearchUiCache.filter = filter
+    }
     val scope = rememberCoroutineScope()
     val searchFocusRequester = remember { FocusRequester() }
     val recentSearchesPref = remember {
@@ -630,9 +650,13 @@ fun DesktopSearchScreen(
     }
 
     LaunchedEffect(selectedSource?.id, searchAllSources) {
+        val sourceChanged = DesktopSearchUiCache.lastSourceId != selectedSource?.id
+        val modeChanged = DesktopSearchUiCache.lastSearchAllSources != searchAllSources
+        DesktopSearchUiCache.lastSourceId = selectedSource?.id
+        DesktopSearchUiCache.lastSearchAllSources = searchAllSources
         if (skipNextClear) {
             skipNextClear = false
-        } else if (!searchAllSources) {
+        } else if (!searchAllSources && (sourceChanged || modeChanged)) {
             results = emptyList()
             hasSearched = false
             error = null
