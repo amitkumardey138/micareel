@@ -381,7 +381,11 @@ fun MicaReelAndroidRoot(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0x99000000)),
+                .background(Color(0x99000000))
+                .clickable(
+                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                    indication = null,
+                ) {},
             contentAlignment = Alignment.Center,
         ) {
             Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {

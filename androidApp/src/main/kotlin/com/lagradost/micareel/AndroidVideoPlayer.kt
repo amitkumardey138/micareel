@@ -76,7 +76,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import coil3.compose.AsyncImage
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -177,6 +179,8 @@ fun AndroidInbuiltPlayerScreen(
     var retriedCurrentLink by remember(activeLink) { mutableStateOf(false) }
     var autoEnglishApplied by remember(activeLink) { mutableStateOf(false) }
     var loadedEpisodeIndex by remember { mutableIntStateOf(request.currentEpisodeIndex) }
+    var isSwitchingEpisode by remember { mutableStateOf(false) }
+    var switchingLabel by remember { mutableStateOf("") }
     var playerError by remember { mutableStateOf<String?>(null) }
     var currentTimeMs by remember { mutableLongStateOf(0L) }
     var totalTimeMs by remember { mutableLongStateOf(0L) }
@@ -357,6 +361,7 @@ fun AndroidInbuiltPlayerScreen(
                 isBuffering = playbackState == Player.STATE_BUFFERING
                 if (playbackState == Player.STATE_READY) {
                     hasReachedReady = true
+                    isSwitchingEpisode = false
                     playerError = null
                     totalTimeMs = exoPlayer.duration.coerceAtLeast(0L)
                 }
@@ -392,6 +397,7 @@ fun AndroidInbuiltPlayerScreen(
                     activeLink = nextLink
                 } else {
                     isBuffering = false
+                    isSwitchingEpisode = false
                     playerError = "All ${currentLinks.size} sources failed. (${error.localizedMessage ?: "Playback error"})"
                 }
             }
@@ -528,6 +534,12 @@ fun AndroidInbuiltPlayerScreen(
         nextEpisodeCountdown = null
         activeDialog = AndroidPlayerDialog.None
         isBuffering = true
+        isSwitchingEpisode = true
+        switchingLabel = buildString {
+            append("Loading ")
+            ep.season?.let { append("S$it ") }
+            append("E${ep.episode ?: (index + 1)}...")
+        }
         playerError = null
         currentTimeMs = 0L
         totalTimeMs = 0L
@@ -540,6 +552,7 @@ fun AndroidInbuiltPlayerScreen(
                     val first = extracted.links.firstOrNull()
                     if (first == null) {
                         isBuffering = false
+                        isSwitchingEpisode = false
                         playerError = "No streams found for Episode ${ep.episode ?: (index + 1)}"
                     } else {
                         currentEpIndex = index
@@ -561,6 +574,7 @@ fun AndroidInbuiltPlayerScreen(
                 }
                 .onFailure { err ->
                     isBuffering = false
+                    isSwitchingEpisode = false
                     playerError = err.message ?: "Failed to load episode"
                 }
         }
@@ -746,7 +760,26 @@ fun AndroidInbuiltPlayerScreen(
             modifier = Modifier.fillMaxSize(),
         )
 
-        if (isBuffering) {
+        if (isSwitchingEpisode) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xE60B0D14)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                    Text(
+                        text = switchingLabel.ifBlank { "Loading episode..." },
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                }
+            }
+        } else if (isBuffering) {
             CircularProgressIndicator(
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.align(Alignment.Center),
@@ -1427,10 +1460,11 @@ fun AndroidInbuiltPlayerScreen(
                                 }
                             }
                         }
-                        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             itemsIndexed(visibleEpisodes) { _, ep ->
                                 val realIdx = request.episodes.indexOf(ep)
                                 val selected = realIdx == currentEpIndex
+                                val epNum = ep.episode ?: (realIdx + 1)
                                 Surface(
                                     color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
                                     shape = RoundedCornerShape(10.dp),
@@ -1438,16 +1472,81 @@ fun AndroidInbuiltPlayerScreen(
                                         .fillMaxWidth()
                                         .clickable { switchToEpisode(realIdx) },
                                 ) {
-                                    Text(
-                                        text = buildString {
-                                            if (selected) append("▶ ")
-                                            ep.season?.let { append("S$it ") }
-                                            append("E${ep.episode ?: (realIdx + 1)}")
-                                            ep.name?.takeIf { it.isNotBlank() }?.let { append(" — $it") }
-                                        },
-                                        modifier = Modifier.padding(12.dp),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                    )
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            val epThumb = ep.posterUrl?.takeIf { it.isNotBlank() }
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(104.dp)
+                                                    .height(58.dp)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(Color(0xFF1A1D28)),
+                                            ) {
+                                                if (epThumb != null) {
+                                                    AsyncImage(
+                                                        model = epThumb,
+                                                        contentDescription = ep.name ?: "Episode $epNum",
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier.fillMaxSize(),
+                                                    )
+                                                } else {
+                                                    Text(
+                                                        text = "E$epNum",
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = Color(0x88FFFFFF),
+                                                        modifier = Modifier.align(Alignment.TopStart).padding(5.dp),
+                                                    )
+                                                }
+                                                Surface(
+                                                    color = if (selected) MaterialTheme.colorScheme.primary else Color(0x99000000),
+                                                    shape = RoundedCornerShape(999.dp),
+                                                    modifier = Modifier.size(26.dp).align(Alignment.Center),
+                                                ) {
+                                                    Box(contentAlignment = Alignment.Center) {
+                                                        Text(
+                                                            text = "▶",
+                                                            color = Color.White,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Text(
+                                                    text = "$epNum. ${ep.name?.takeIf { it.isNotBlank() } ?: "Episode $epNum"}",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = buildString {
+                                                        ep.season?.let { append("S$it • ") }
+                                                        append("Ep $epNum")
+                                                        ep.runTime?.takeIf { it > 0 }?.let { append(" • ${it}m") }
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+                                        ep.description?.takeIf { it.isNotBlank() }?.let { desc ->
+                                            Text(
+                                                text = desc.trim(),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
