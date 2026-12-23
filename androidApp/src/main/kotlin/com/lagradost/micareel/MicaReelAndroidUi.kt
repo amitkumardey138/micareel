@@ -8,6 +8,7 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -176,11 +177,11 @@ fun MicaReelAndroidRoot(
 
     LaunchedEffect(Unit) {
         val prefs = AndroidNetworkConfig.preferences(context)
-        val lastShown = prefs.getLong("android_donate_last_shown", 0L)
+        val lastShown = prefs.getLong("android_donate_v2_last_shown", 0L)
         val sevenDaysMs = 7L * 24L * 60L * 60L * 1000L
         if (System.currentTimeMillis() - lastShown >= sevenDaysMs) {
             showDonateDialog = true
-            prefs.edit().putLong("android_donate_last_shown", System.currentTimeMillis()).apply()
+            prefs.edit().putLong("android_donate_v2_last_shown", System.currentTimeMillis()).apply()
         }
         AndroidUpdater.checkForUpdate().getOrNull()?.let { info ->
             if (AndroidUpdater.isNewerVersion(info.versionTag, BuildConfig.VERSION_NAME)) {
@@ -763,6 +764,15 @@ fun MicaReelAndroidRoot(
                     }
 
                     Text("Support MicaReel", style = MaterialTheme.typography.labelLarge)
+                    OutlinedButton(
+                        onClick = {
+                            showSettings = false
+                            showDonateDialog = true
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("♥ Support Goal (\$0 / \$200)")
+                    }
                     Button(
                         onClick = {
                             runCatching {
@@ -1412,6 +1422,8 @@ private object AndroidSearchCache {
     var submittedQuery: String = ""
     var sourceIdsKey: String = ""
     var results: List<AndroidTaggedSearchResult> = emptyList()
+    var filterIdx: Int = 0
+    var selectedSearchSourceId: String? = null
 }
 
 @Composable
@@ -1566,14 +1578,17 @@ private fun AndroidSearchScreen(
             }
         }
 
-        var filterIdx by remember { mutableIntStateOf(0) }
-        var selectedSearchSourceId by remember { mutableStateOf<String?>(null) }
+        var filterIdx by remember { mutableIntStateOf(AndroidSearchCache.filterIdx) }
+        var selectedSearchSourceId by remember { mutableStateOf(AndroidSearchCache.selectedSearchSourceId) }
         val filters = listOf("All", "Movies", "Series")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             filters.forEachIndexed { idx, label ->
                 FilterChip(
                     selected = filterIdx == idx,
-                    onClick = { filterIdx = idx },
+                    onClick = {
+                        filterIdx = idx
+                        AndroidSearchCache.filterIdx = idx
+                    },
                     label = { Text(label) },
                 )
             }
@@ -1583,7 +1598,10 @@ private fun AndroidSearchScreen(
                 item {
                     FilterChip(
                         selected = selectedSearchSourceId == null,
-                        onClick = { selectedSearchSourceId = null },
+                        onClick = {
+                            selectedSearchSourceId = null
+                            AndroidSearchCache.selectedSearchSourceId = null
+                        },
                         label = { Text("All Sources (${results.size})") },
                     )
                 }
@@ -1591,7 +1609,11 @@ private fun AndroidSearchScreen(
                     val count = results.count { it.source.id == src.id }
                     FilterChip(
                         selected = selectedSearchSourceId == src.id,
-                        onClick = { selectedSearchSourceId = if (selectedSearchSourceId == src.id) null else src.id },
+                        onClick = {
+                            val next = if (selectedSearchSourceId == src.id) null else src.id
+                            selectedSearchSourceId = next
+                            AndroidSearchCache.selectedSearchSourceId = next
+                        },
                         label = { Text(if (count > 0) "${src.displayName} ($count)" else src.displayName) },
                     )
                 }
@@ -1609,28 +1631,153 @@ private fun AndroidSearchScreen(
             }
         }
 
-        val filteredResults = results
-            .filter { selectedSearchSourceId == null || it.source.id == selectedSearchSourceId }
-            .filter {
-                when (filterIdx) {
-                    1 -> it.item.type == TvType.Movie
-                    2 -> it.item.type != TvType.Movie
-                    else -> true
+        val typeFilteredResults = results.filter {
+            when (filterIdx) {
+                1 -> it.item.type == TvType.Movie || it.item.type == TvType.AnimeMovie
+                2 -> it.item.type != TvType.Movie && it.item.type != TvType.AnimeMovie
+                else -> true
+            }
+        }
+
+        val activeSourceFilterId = selectedSearchSourceId
+        if (activeSourceFilterId != null) {
+            val activeSrcItems = typeFilteredResults.filter { it.source.id == activeSourceFilterId }
+            val activeSrcName = sources.firstOrNull { it.id == activeSourceFilterId }?.displayName ?: "Source"
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = activeSrcName,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                    ) {
+                        Text(
+                            text = "${activeSrcItems.size} found",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
+                }
+                TextButton(
+                    onClick = {
+                        selectedSearchSourceId = null
+                        AndroidSearchCache.selectedSearchSourceId = null
+                    },
+                ) {
+                    Text("← All Sources")
                 }
             }
-
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 110.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            items(filteredResults) { tagged ->
-                PosterCard(
-                    title = tagged.item.name,
-                    posterUrl = tagged.item.posterUrl,
-                    badge = tagged.source.displayName,
-                    onClick = { onItemClick(tagged.item, tagged.source) },
-                )
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 110.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                items(activeSrcItems) { tagged ->
+                    PosterCard(
+                        title = tagged.item.name,
+                        posterUrl = tagged.item.posterUrl,
+                        badge = tagged.item.type?.name,
+                        onClick = { onItemClick(tagged.item, tagged.source) },
+                    )
+                }
+            }
+        } else {
+            val groupedBySource = remember(typeFilteredResults) {
+                typeFilteredResults.groupBy { it.source }
+            }
+            if (!searching && submittedQuery.isNotBlank() && groupedBySource.isEmpty()) {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "No results found for \"$submittedQuery\".",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    items(groupedBySource.entries.toList(), key = { it.key.id }) { (src, itemsList) ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.78f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Text(
+                                            text = src.displayName,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                                        ) {
+                                            Text(
+                                                text = "${itemsList.size} found",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                            )
+                                        }
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            selectedSearchSourceId = src.id
+                                            AndroidSearchCache.selectedSearchSourceId = src.id
+                                        },
+                                        shape = RoundedCornerShape(8.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    ) {
+                                        Text("View all →", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    items(itemsList) { tagged ->
+                                        PosterCard(
+                                            title = tagged.item.name,
+                                            posterUrl = tagged.item.posterUrl,
+                                            badge = tagged.item.type?.name,
+                                            onClick = { onItemClick(tagged.item, tagged.source) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
