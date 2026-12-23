@@ -106,6 +106,12 @@ internal object MpvNativeLoader {
 
     private val json = Json { ignoreUnknownKeys = true }
 
+    private val isWindows: Boolean =
+        System.getProperty("os.name").orEmpty().lowercase().contains("win")
+
+    private val isMacOs: Boolean =
+        System.getProperty("os.name").orEmpty().lowercase().contains("mac")
+
     fun findExistingDll(): File? {
         val userDir = System.getProperty("user.dir").orEmpty()
         val localAppData = System.getenv("LOCALAPPDATA").orEmpty()
@@ -118,12 +124,18 @@ internal object MpvNativeLoader {
             userDir.takeIf { it.isNotBlank() }?.let { File(it, "desktopApp/build/mpv-runtime") },
             localAppData.takeIf { it.isNotBlank() }?.let { File(it, "MicaReel/mpv") },
             File(DesktopRepositoryManager.defaultDataDir(), "mpv"),
+            if (isMacOs) File("/opt/homebrew/lib") else null,
+            if (isMacOs) File("/usr/local/lib") else null,
         )
-        val dllNames = listOf("libmpv-2.dll", "mpv-2.dll")
+        val libNames = when {
+            isWindows -> listOf("libmpv-2.dll", "mpv-2.dll")
+            isMacOs -> listOf("libmpv.2.dylib", "libmpv.dylib", "libmpv.1.dylib")
+            else -> listOf("libmpv.so.2", "libmpv.so")
+        }
         for (dir in candidateDirs) {
-            for (name in dllNames) {
+            for (name in libNames) {
                 val f = File(dir, name)
-                if (f.isFile && f.length() > 1_000_000L) {
+                if (f.isFile && f.length() > 100_000L) {
                     return f
                 }
             }
@@ -137,9 +149,11 @@ internal object MpvNativeLoader {
 
     private fun loadDllFile(dllFile: File): LibMpvNative {
         val parent = dllFile.parentFile
-        runCatching {
-            val k32 = Native.load("kernel32", WinKernel32::class.java, W32APIOptions.DEFAULT_OPTIONS)
-            k32.SetDllDirectoryW(WString(parent.absolutePath))
+        if (isWindows) {
+            runCatching {
+                val k32 = Native.load("kernel32", WinKernel32::class.java, W32APIOptions.DEFAULT_OPTIONS)
+                k32.SetDllDirectoryW(WString(parent.absolutePath))
+            }
         }
         NativeLibrary.addSearchPath(dllFile.nameWithoutExtension, parent.absolutePath)
         return Native.load(dllFile.absolutePath, LibMpvNative::class.java)
@@ -157,6 +171,15 @@ internal object MpvNativeLoader {
             }.onFailure { err ->
                 lastError = "Failed to load ${existing.name}: ${err.message ?: err.javaClass.simpleName}"
             }.getOrNull()
+        }
+
+        if (!isWindows) {
+            lastError = if (isMacOs) {
+                "libmpv not found. Install mpv via Homebrew: brew install mpv"
+            } else {
+                "libmpv not found. Please install libmpv using your package manager."
+            }
+            return null
         }
 
         // Auto-fetch official Windows libmpv-2.dll once into AppData/MicaReel/mpv
@@ -314,10 +337,20 @@ internal class MpvPlayerController private constructor(
 
     fun initialize(cacheMs: Int): Boolean {
         if (released.get()) return false
+        val osName = System.getProperty("os.name").orEmpty().lowercase()
+        val isWin = osName.contains("win")
+        val isMac = osName.contains("mac")
         api.mpv_set_option_string(handle, "vo", "gpu")
-        api.mpv_set_option_string(handle, "gpu-api", "d3d11")
+        if (isWin) {
+            api.mpv_set_option_string(handle, "gpu-api", "d3d11")
+            api.mpv_set_option_string(handle, "hwdec", "d3d11va,nvdec,dxva2,auto-safe")
+            api.mpv_set_option_string(handle, "d3d11-sync-interval", "1")
+        } else if (isMac) {
+            api.mpv_set_option_string(handle, "hwdec", "videotoolbox,auto-safe")
+        } else {
+            api.mpv_set_option_string(handle, "hwdec", "auto-safe")
+        }
         api.mpv_set_option_string(handle, "gpu-shader-cache", "yes")
-        api.mpv_set_option_string(handle, "hwdec", "d3d11va,nvdec,dxva2,auto-safe")
         api.mpv_set_option_string(handle, "hwdec-codecs", "all")
         api.mpv_set_option_string(handle, "vd-lavc-threads", "0")
         api.mpv_set_option_string(handle, "scale", "bilinear")
@@ -325,7 +358,6 @@ internal class MpvPlayerController private constructor(
         api.mpv_set_option_string(handle, "dscale", "mitchell")
         api.mpv_set_option_string(handle, "deband", "no")
         api.mpv_set_option_string(handle, "video-sync", "audio")
-        api.mpv_set_option_string(handle, "d3d11-sync-interval", "1")
         api.mpv_set_option_string(handle, "swapchain-depth", "4")
         api.mpv_set_option_string(handle, "framedrop", "vo")
         api.mpv_set_option_string(handle, "keep-open", "yes")

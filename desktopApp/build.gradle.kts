@@ -119,7 +119,8 @@ compose.desktop {
 
             val iconsRoot = project.file("src/desktop-icons")
             macOS {
-                // iconFile.set(iconsRoot.resolve("icon-mac.icns"))
+                bundleID = "com.lagradost.micareel"
+                dockName = "MicaReel"
             }
             windows {
                 iconFile.set(iconsRoot.resolve("icon-windows.ico"))
