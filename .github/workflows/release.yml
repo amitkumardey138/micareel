@@ -156,7 +156,7 @@ jobs:
 
   build-macos-dmg-beta:
     needs: build-windows-exe
-    runs-on: macos-latest
+    runs-on: macos-15
     environment: mica
     continue-on-error: true
 
