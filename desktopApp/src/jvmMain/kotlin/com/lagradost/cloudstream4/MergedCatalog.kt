@@ -331,6 +331,10 @@ class MergedCatalog(
             duration = all.firstNotNullOfOrNull { it.duration }
             actors = all.firstOrNull { !it.actors.isNullOrEmpty() }?.actors
             trailers = all.firstOrNull { it.trailers.isNotEmpty() }?.trailers ?: mutableListOf()
+            // Ids of a page for one later season do not fit the whole show
+            answers.filter { it.first.title.season == null }.asReversed().forEach { syncData.putAll(it.second.syncData) }
+            // MyAnimeList has a separate id for every season
+            if (episodes.keys.map { it.season }.distinct().size > 1) syncData.remove(LoadResponse.malIdPrefix)
         }
     }
 

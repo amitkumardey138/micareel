@@ -95,6 +95,8 @@ enum class DesktopTab(
     Search("Search", "⌕", "Ctrl+2"),
     Extensions("Extensions", "⊞", "Ctrl+3"),
     Library("Library", "★", "Ctrl+4"),
+    History("History", "◷", "Ctrl+H"),
+    Downloads("Downloads", "⬇", "Ctrl+J"),
     Settings("Settings", "⚙", "Ctrl+5"),
 }
 
@@ -182,6 +184,8 @@ fun main(args: Array<String>) {
                     Key.Two, Key.F -> { activeTab = DesktopTab.Search; selectedMedia = null; true }
                     Key.Three -> { activeTab = DesktopTab.Extensions; selectedMedia = null; true }
                     Key.Four -> { activeTab = DesktopTab.Library; selectedMedia = null; true }
+                    Key.H -> { activeTab = DesktopTab.History; selectedMedia = null; true }
+                    Key.J -> { activeTab = DesktopTab.Downloads; selectedMedia = null; true }
                     Key.Five, Key.Comma -> { activeTab = DesktopTab.Settings; selectedMedia = null; true }
                     Key.B -> { sidebarExpanded = !sidebarExpanded; true }
                     else -> false
@@ -487,6 +491,38 @@ fun main(args: Array<String>) {
                                                         onOpenItem = { item, sourceId ->
                                                             if (!MergedShowId.isMergedUrl(item.url)) selectedSourcePref.set(sourceId)
                                                             selectedMedia = item
+                                                        },
+                                                    )
+                                                    DesktopTab.History -> DesktopHistoryScreen(
+                                                        libraryStore = libraryStore,
+                                                        onOpenItem = { item, sourceId -> openDetails(item, sourceId) },
+                                                    )
+                                                    DesktopTab.Downloads -> DesktopDownloadsScreen(
+                                                        downloads = mediaRepository.downloads,
+                                                        onPlay = { show, download ->
+                                                            val links = mediaRepository.downloads.localLinks(download.sourceId, download.data)
+                                                            val link = links?.links?.firstOrNull()
+                                                            if (link != null) {
+                                                                activePlayerRequest = InbuiltPlayerRequest(
+                                                                    title = if (download.episodeIndex >= 0) "${show.name} • ${download.title}" else show.name,
+                                                                    links = links.links,
+                                                                    subtitles = links.subtitles,
+                                                                    initialLink = link,
+                                                                    initialSubtitle = links.subtitles.firstOrNull(),
+                                                                    seriesName = show.name.takeIf { download.episodeIndex >= 0 },
+                                                                    episodes = show.toEpisodes(),
+                                                                    currentEpisodeIndex = download.episodeIndex,
+                                                                    source = availableSources.firstOrNull { it.id == download.sourceId }
+                                                                        ?: if (download.sourceId == DesktopSource.AllSources.id) {
+                                                                            DesktopSource.AllSources
+                                                                        } else {
+                                                                            // The extension was removed, the file still plays
+                                                                            val name = download.sourceId.removePrefix("cs3:")
+                                                                            DesktopSource.AndroidCs3Plugin(name, name, null, "")
+                                                                        },
+                                                                    mediaItem = show.toSearchResponse(),
+                                                                )
+                                                            }
                                                         },
                                                     )
                                                     DesktopTab.Settings -> Column(modifier = Modifier.fillMaxSize()) {

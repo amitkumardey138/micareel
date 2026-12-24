@@ -76,8 +76,24 @@ class DesktopMediaRepository {
         override val useMetaLoadResponse: Boolean = true
     }
 
+    private val skipTimes = SkipTimes()
+
+    init {
+        // Extensions store the ids of a show under these names. Left empty they would overwrite each other.
+        LoadResponse.malIdPrefix = "mal"
+        LoadResponse.aniListIdPrefix = "anilist"
+        LoadResponse.kitsuIdPrefix = "kitsu"
+        LoadResponse.simklIdPrefix = "simkl"
+    }
+
     @Volatile
     private var installedSources: List<DesktopSource> = emptyList()
+
+    val downloads = DesktopDownloads(links = { sourceId, data ->
+        val source = if (sourceId == DesktopSource.AllSources.id) DesktopSource.AllSources
+        else installedSources.firstOrNull { it.id == sourceId } ?: error("The extension of this download is not installed.")
+        loadLinks(source, data, waitForAll = true)
+    })
 
     val merged = MergedCatalog(
         backend = object : MergedBackend {
@@ -504,6 +520,23 @@ class DesktopMediaRepository {
         }
     }
 
+    /** Shows like [title] for the home screen. Empty when it is not certain which show is meant. */
+    suspend fun loadSimilar(title: String, kind: MergedKind?): List<SearchResponse> = withContext(Dispatchers.IO) {
+        val wanted = MergedTitles.parse(title).key
+        cachedSimilar["$kind|$wanted"]?.let { return@withContext it }
+        withTimeoutOrNull(20_000L) {
+            runCatching {
+                val match = tmdbProvider.search(MergedTitles.displayName(title), 1)?.items.orEmpty().firstOrNull {
+                    MergedTitles.parse(it.name).key == wanted && (kind == null || MergedTitles.kindOf(it.type) == kind)
+                }
+                match?.let { tmdbProvider.load(it.url)?.recommendations }.orEmpty()
+                    .also { cachedSimilar["$kind|$wanted"] = it }
+            }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrNull()
+        }.orEmpty()
+    }
+
+    private val cachedSimilar = ConcurrentHashMap<String, List<SearchResponse>>()
+
     suspend fun loadTmdbFallbackRecommendations(title: String): List<SearchResponse> = withContext(Dispatchers.IO) {
         val cleanTitle = title
             .replace(Regex("\\(.*?\\)|\\[.*?\\]"), " ")
@@ -513,12 +546,51 @@ class DesktopMediaRepository {
         val cacheKey = cleanTitle.lowercase()
         cachedFallbackRecs[cacheKey]?.let { return@withContext it }
         runCatching {
-            val match = tmdbProvider.search(cleanTitle)?.firstOrNull() ?: return@runCatching emptyList()
+            val match = tmdbProvider.search(cleanTitle, 1)?.items?.firstOrNull() ?: return@runCatching emptyList()
             val recs = tmdbProvider.load(match.url)?.recommendations.orEmpty()
             if (cachedFallbackRecs.size > 100) cachedFallbackRecs.clear()
             cachedFallbackRecs[cacheKey] = recs
             recs
         }.getOrElse { emptyList() }
+    }
+
+    private val skipIds = ConcurrentHashMap<String, SkipIds>()
+
+    /** Intro, recap and credits of an episode. Empty when nobody knows them. */
+    suspend fun loadSkipSegments(
+        source: DesktopSource,
+        item: SearchResponse,
+        episode: com.lagradost.cloudstream3.Episode?,
+        durationMs: Long,
+    ): List<SkipSegment> = withContext(Dispatchers.IO) {
+        val ids = skipIds["${source.id}|${item.url}"] ?: run {
+            val details = getCachedDetails(source, item.url)
+                ?: runCatching { loadDetails(source, item.url) }
+                    .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                    .getOrNull()
+                ?: return@withContext emptyList()
+            val own = SkipIds.of(details)
+            val found = if (own.isEmpty && !own.isMovie) own.copy(tmdb = findTmdbSeries(details)) else own
+            // Not kept when empty, the lookup may only have failed for the moment
+            found.also { if (!it.isEmpty) skipIds["${source.id}|${item.url}"] = it }
+        }
+        skipTimes.online(ids, episode?.season ?: 1, episode?.episode, durationMs)
+    }
+
+    /** Only an exact and unambiguous title counts: skip times of another show would be worse than none. */
+    private suspend fun findTmdbSeries(details: LoadResponse): String? {
+        val wanted = MergedTitles.parse(details.name)
+        val year = details.year ?: wanted.year
+        val matches = withTimeoutOrNull(10_000L) {
+            runCatching { tmdbProvider.search(MergedTitles.displayName(details.name), 1)?.items }
+                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                .getOrNull()
+        }.orEmpty().filter { MergedTitles.kindOf(it.type) == MergedKind.Series && MergedTitles.parse(it.name).key == wanted.key }
+        val sameYear = matches.filter { match ->
+            val matchYear = (match as? com.lagradost.cloudstream3.TvSeriesSearchResponse)?.year
+            year == null || matchYear == null || kotlin.math.abs(matchYear - year) <= 1
+        }
+        return sameYear.singleOrNull()?.let { SkipIds.tmdbIdIn(it.url) }
     }
 
     /** @property session set for merged shows, where more links keep arriving during playback */
@@ -538,6 +610,7 @@ class DesktopMediaRepository {
         data: String,
         waitForAll: Boolean = false,
     ): ExtractedMediaLinks {
+        if (!waitForAll) downloads.localLinks(source.id, data)?.let { return it }
         if (source is DesktopSource.AllSources) {
             val session = merged.openLinks(data, waitForAll)
             val links = session.links.value.map { it.link }

@@ -29,10 +29,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -161,7 +158,8 @@ fun DesktopHomeScreen(
             }
             loading = true
             error = null
-            if (forceRefresh) rows = emptyList()
+            // Otherwise the rows of the previous source would stay under the name of the new one
+            rows = emptyList()
             runCatching { repository.loadHomeRows(source, forceRefresh = forceRefresh) }
                 .onSuccess { rows = it }
                 .onFailure {
@@ -240,30 +238,62 @@ fun DesktopHomeScreen(
             },
         )
 
-        when (selectedSource) {
-            null -> NoSourceSelectedCard(
-                availableSources = availableSources,
-                onSelectSource = onSelectSource,
-                onOpenExtensions = onOpenExtensions,
+        val continueWatching = remember(libraryState.history) {
+            libraryState.history.filter { it.belongsOnHome }.sortedByDescending { it.watchedAt }.take(20)
+        }
+        // Suggestions follow what was watched last
+        val lastWatched = remember(libraryState.history) {
+            libraryState.history.sortedByDescending { it.watchedAt }.filterNot { it.hiddenFromHome }.take(2).map { it.name to it.typeName }
+        }
+        var similar by remember { mutableStateOf<List<Pair<String, List<SearchResponse>>>>(emptyList()) }
+        LaunchedEffect(lastWatched) {
+            val watched = libraryStore.state.value.history.map { MergedTitles.parse(it.name).key }.toSet()
+            similar = lastWatched.mapNotNull { (name, type) ->
+                val kind = MergedTitles.kindOf(com.lagradost.cloudstream3.TvType.entries.firstOrNull { it.name == type })
+                    ?.takeIf { it != MergedKind.Other }
+                val suggestions = repository.loadSimilar(name, kind).distinctBy { it.url }
+                    .filter { MergedTitles.parse(it.name).key !in watched }.take(20)
+                if (suggestions.isEmpty()) null else MergedTitles.displayName(name) to suggestions
+            }
+        }
+
+        when {
+            // What was watched is also shown while the source is loading or does not answer
+            continueWatching.isEmpty() && rows.isEmpty() -> HomeFeedStatus(
+                selectedSource, availableSources, loading, error, onSelectSource, onOpenExtensions,
+                onRetry = { selectedSource?.let { load(it, forceRefresh = true) } },
             )
-            else -> when {
-                loading && rows.isEmpty() -> CenteredLoader("Loading ${selectedSource.displayName}...")
-                error != null && rows.isEmpty() -> CenteredError(
-                    message = error ?: "Unable to load catalog",
-                    onRetry = { load(selectedSource, forceRefresh = true) },
-                )
-                !loading && rows.isEmpty() -> CenteredError(
-                    message = "No homepage items returned by ${selectedSource.displayName}. Try Search or Refresh.",
-                    onRetry = { load(selectedSource, forceRefresh = true) },
-                )
-                else -> {
-                    LazyColumn(
+            else -> {
+                run {
+                    ScrollColumn(
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                         contentPadding = PaddingValues(horizontal = 24.dp, vertical = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
+                        if (continueWatching.isNotEmpty()) {
+                            item(key = "continue_watching_row") {
+                                HomeRow("Continue Watching") {
+                                    items(continueWatching, key = { "cw_${it.url}" }) { entry ->
+                                        val item = remember(entry.url, entry.posterUrl) { entry.toSearchResponse() }
+                                        MediaPosterCard(
+                                            item = item,
+                                            onClick = { onOpenDetails(item, entry.sourceId) },
+                                            modifier = Modifier.width(156.dp),
+                                            subtitleOverride = when {
+                                                entry.isFinished && entry.hasNextEpisode -> "Next: episode ${entry.episodeIndex + 2}"
+                                                else -> entry.episodeTitle?.removePrefix(entry.name)?.trim(' ', '•', '—')
+                                                    ?.takeIf { it.isNotBlank() } ?: entry.sourceName
+                                            },
+                                            progressFraction = if (entry.isFinished || entry.durationMs <= 0L) null
+                                            else (entry.positionMs.toFloat() / entry.durationMs).coerceIn(0.02f, 1f),
+                                            onRemove = { libraryStore.setHiddenFromHome(entry.url, true) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         val heroItem = rows.firstOrNull()?.list?.firstOrNull()
-                        if (heroItem != null) {
+                        if (heroItem != null && selectedSource != null) {
                             item(key = "home_hero_banner") {
                                 val heroBookmarked = libraryState.bookmarks.any { it.url == heroItem.url }
                                 Surface(
@@ -349,45 +379,31 @@ fun DesktopHomeScreen(
                                 }
                             }
                         }
-                        if (libraryState.history.isNotEmpty()) {
-                            item(key = "continue_watching_row") {
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
-                                ) {
-                                    Column(
-                                        modifier = Modifier.fillMaxWidth().padding(16.dp),
-                                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                                    ) {
-                                        Text(
-                                            text = "Continue Watching",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.onSurface,
+                        similar.forEach { (name, suggestions) ->
+                            item(key = "similar_$name") {
+                                HomeRow("Because you watched $name") {
+                                    items(suggestions, key = { it.url }) { item ->
+                                        MediaPosterCard(
+                                            item = item,
+                                            onClick = { onOpenDetails(item, DesktopSource.Tmdb.id) },
+                                            modifier = Modifier.width(156.dp),
                                         )
-                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                            items(libraryState.history.take(12), key = { "cw_${it.url}" }) { entry ->
-                                                val progress = if (entry.durationMs > 0L) {
-                                                    (entry.positionMs.toFloat() / entry.durationMs.toFloat()).coerceIn(0.02f, 1f)
-                                                } else {
-                                                    null
-                                                }
-                                                MediaPosterCard(
-                                                    item = entry.toSearchResponse(),
-                                                    onClick = { onOpenDetails(entry.toSearchResponse(), entry.sourceId) },
-                                                    modifier = Modifier.width(156.dp),
-                                                    subtitleOverride = entry.episodeTitle ?: entry.sourceName,
-                                                    progressFraction = progress,
-                                                )
-                                            }
-                                        }
                                     }
                                 }
                             }
                         }
+                        if (rows.isEmpty()) {
+                            item(key = "home_feed_status") {
+                                Box(Modifier.fillMaxWidth().height(300.dp)) {
+                                    HomeFeedStatus(
+                                        selectedSource, availableSources, loading, error, onSelectSource, onOpenExtensions,
+                                        onRetry = { selectedSource?.let { load(it, forceRefresh = true) } },
+                                    )
+                                }
+                            }
+                        }
 
-                        items(rows, key = { it.name }) { section ->
+                        if (selectedSource != null) items(rows, key = { it.name }) { section ->
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f),
@@ -464,7 +480,7 @@ fun DesktopHomeScreen(
                                             }
                                         }
                                     } else {
-                                        LazyRow(
+                                        ScrollRow(
                                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
@@ -507,7 +523,7 @@ fun DesktopHomeScreen(
                             }
                         }
 
-                        item(key = "home_load_more") {
+                        if (selectedSource != null && rows.isNotEmpty()) item(key = "home_load_more") {
                             Column(
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -772,7 +788,7 @@ fun DesktopSearchScreen(
                 }
 
                 if (recentSearches.isNotEmpty() && !hasSearched) {
-                    LazyRow(
+                    ScrollRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -861,10 +877,10 @@ fun DesktopSearchScreen(
                         }
                     }
                     searchAllSources && mergeShows -> {
-                        LazyVerticalGrid(
+                        ScrollGrid(
                             columns = GridCells.Adaptive(minSize = 164.dp),
                             modifier = Modifier.weight(1f).fillMaxWidth(),
-                            contentPadding = PaddingValues(bottom = 16.dp),
+                            contentPadding = PaddingValues(end = 16.dp, bottom = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
@@ -881,9 +897,9 @@ fun DesktopSearchScreen(
                         val groupedBySource = remember(filteredResults) {
                             filteredResults.groupBy { it.source }
                         }
-                        LazyColumn(
+                        ScrollColumn(
                             modifier = Modifier.weight(1f).fillMaxWidth(),
-                            contentPadding = PaddingValues(bottom = 16.dp),
+                            contentPadding = PaddingValues(end = 16.dp, bottom = 16.dp),
                             verticalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
                             items(groupedBySource.entries.toList(), key = { it.key.id }) { (source, itemsList) ->
@@ -940,7 +956,7 @@ fun DesktopSearchScreen(
                                         val uniqueItems = remember(itemsList) {
                                             itemsList.distinctBy { it.item.url }
                                         }
-                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        ScrollRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                             items(uniqueItems, key = { "${source.id}_${it.item.url}" }) { tagged ->
                                                 MediaPosterCard(
                                                     item = tagged.item,
@@ -958,10 +974,10 @@ fun DesktopSearchScreen(
                         val uniqueGridItems = remember(filteredResults) {
                             filteredResults.distinctBy { "${it.source.id}_${it.item.url}" }
                         }
-                        LazyVerticalGrid(
+                        ScrollGrid(
                             columns = GridCells.Adaptive(minSize = 164.dp),
                             modifier = Modifier.weight(1f).fillMaxWidth(),
-                            contentPadding = PaddingValues(bottom = 16.dp),
+                            contentPadding = PaddingValues(end = 16.dp, bottom = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
@@ -976,6 +992,50 @@ fun DesktopSearchScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+/** What the home page says instead of the rows of the source. */
+@Composable
+private fun HomeFeedStatus(
+    source: DesktopSource?,
+    availableSources: List<DesktopSource>,
+    loading: Boolean,
+    error: String?,
+    onSelectSource: (DesktopSource) -> Unit,
+    onOpenExtensions: () -> Unit,
+    onRetry: () -> Unit,
+) {
+    when {
+        source == null -> NoSourceSelectedCard(
+            availableSources = availableSources,
+            onSelectSource = onSelectSource,
+            onOpenExtensions = onOpenExtensions,
+        )
+        loading -> CenteredLoader("Loading ${source.displayName}...")
+        else -> CenteredError(
+            message = error ?: "No homepage items returned by ${source.displayName}. Try Search or Refresh.",
+            onRetry = onRetry,
+        )
+    }
+}
+
+@Composable
+private fun HomeRow(title: String, content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            ScrollRow(horizontalArrangement = Arrangement.spacedBy(12.dp), content = content)
         }
     }
 }
@@ -1000,7 +1060,7 @@ private fun SourceSelectorBar(
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        LazyRow(
+        ScrollRow(
             modifier = Modifier.weight(1f),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1180,6 +1240,16 @@ fun DesktopMediaDetailsView(
     var streamDialogMode by remember(selectedItem.url) { mutableStateOf(StreamDialogMode.Play) }
     val scope = rememberCoroutineScope()
 
+    val downloads = repository.downloads
+    val downloadState by downloads.state.collectAsState()
+    var askDownload by remember(selectedItem.url) { mutableStateOf<List<Int>?>(null) }
+
+    fun downloadShow(loaded: LoadResponse) = DownloadShow(
+        url = selectedItem.url, name = loaded.name, posterUrl = loaded.posterUrl ?: selectedItem.posterUrl,
+        apiName = selectedItem.apiName, typeName = loaded.type.name, sourceId = selectedSource.id,
+        episodes = (loaded as? TvSeriesLoadResponse)?.episodes.orEmpty().map { DownloadEpisode(it.data, it.name, it.season, it.episode) },
+    )
+
     fun fetch() {
         scope.launch {
             loading = true
@@ -1310,7 +1380,7 @@ fun DesktopMediaDetailsView(
                 val shownRecs = if (directRecs.isNotEmpty()) directRecs else fallbackRecs
                 val isFallbackRecs = directRecs.isEmpty() && fallbackRecs.isNotEmpty()
 
-                LazyColumn(
+                ScrollColumn(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -1448,18 +1518,12 @@ fun DesktopMediaDetailsView(
                                             streamTargetSeriesName = null
                                         }
                                         OutlinedButton(
-                                            onClick = {
-                                                streamDialogMode = StreamDialogMode.Download
-                                                autoLaunchInbuilt = false
-                                                streamTargetTitle = loaded.name
-                                                streamTargetData = loaded.dataUrl
-                                                streamTargetEpisodes = emptyList()
-                                                streamTargetEpisodeIndex = -1
-                                                streamTargetSeriesName = null
-                                            },
+                                            onClick = { downloads.add(downloadShow(loaded), listOf(-1), movieData = loaded.dataUrl) },
                                             shape = RoundedCornerShape(8.dp),
                                         ) {
-                                            Text("⬇ Download")
+                                            Text(downloadLabel(downloadState.items.firstOrNull {
+                                                it.sourceId == selectedSource.id && it.data == loaded.dataUrl
+                                            }) + " Download")
                                         }
                                         Box {
                                             OutlinedButton(
@@ -1558,7 +1622,7 @@ fun DesktopMediaDetailsView(
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.SemiBold,
                                 )
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                ScrollRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     items(cast.take(15), key = { "${it.actor.name}_${it.roleString}" }) { actorData ->
                                         Surface(
                                             onClick = { onSearchActor(actorData.actor.name) },
@@ -1595,12 +1659,32 @@ fun DesktopMediaDetailsView(
                     if (tvResponse != null && seasons.isNotEmpty()) {
                         item(key = "details_episodes_header") {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text(
-                                    text = "Episodes",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "Episodes",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (selectedSource !is DesktopSource.Tmdb) {
+                                        fun indices(season: Int?) = tvResponse.episodes.indices.filter {
+                                            season == null || (tvResponse.episodes[it].season ?: 1) == season
+                                        }
+                                        OutlinedButton(onClick = { askDownload = indices(selectedSeason) }, shape = RoundedCornerShape(8.dp)) {
+                                            Text("⬇ Download season")
+                                        }
+                                        if (seasons.size > 1) {
+                                            OutlinedButton(onClick = { askDownload = indices(null) }, shape = RoundedCornerShape(8.dp)) {
+                                                Text("⬇ All seasons")
+                                            }
+                                        }
+                                    }
+                                }
+                                ScrollRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     items(seasons, key = { it }) { seasonNum ->
                                         FilterChip(
                                             selected = selectedSeason == seasonNum,
@@ -1652,7 +1736,11 @@ fun DesktopMediaDetailsView(
                                     streamTargetEpisodes = tvResponse.episodes
                                     streamTargetEpisodeIndex = tvResponse.episodes.indexOfFirst { it.data == ep.data }
                                 },
+                                download = downloadState.items.firstOrNull { it.sourceId == selectedSource.id && it.data == ep.data },
                                 onDownload = {
+                                    downloads.add(downloadShow(loaded), listOf(tvResponse.episodes.indexOfFirst { it.data == ep.data }))
+                                },
+                                onDownloadWith = {
                                     streamDialogMode = StreamDialogMode.Download
                                     autoLaunchInbuilt = false
                                     streamTargetTitle = buildString {
@@ -1678,7 +1766,7 @@ fun DesktopMediaDetailsView(
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.SemiBold,
                                 )
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                ScrollRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                     items(shownRecs.take(15).distinctBy { it.url }, key = { it.url }) { rec ->
                                         MediaPosterCard(
                                             item = rec,
@@ -1721,10 +1809,38 @@ fun DesktopMediaDetailsView(
                 streamTargetTitle = null
                 onPlayInbuilt(enriched)
             },
+            onDownload = { link, subtitles ->
+                details?.let {
+                    downloads.add(
+                        downloadShow(it), listOf(streamTargetEpisodeIndex), movieData = activeData.takeIf { streamTargetEpisodeIndex < 0 },
+                        link = link, subtitles = subtitles,
+                    )
+                }
+            },
             onDismiss = {
                 streamTargetData = null
                 streamTargetTitle = null
             },
+        )
+    }
+
+    askDownload?.let { indices ->
+        AlertDialog(
+            onDismissRequest = { askDownload = null },
+            title = { Text("Download ${indices.size} episodes?") },
+            text = {
+                Text(
+                    "They are saved in ${DesktopDownloads.downloadFolder().path}, two at a time. Episodes you already have are skipped. " +
+                        "Free space: ${size(freeSpace(DesktopDownloads.downloadFolder()))}."
+                )
+            },
+            confirmButton = {
+                WhiteButton(text = "Download") {
+                    details?.let { downloads.add(downloadShow(it), indices) }
+                    askDownload = null
+                }
+            },
+            dismissButton = { TextButton(onClick = { askDownload = null }) { Text("Cancel") } },
         )
     }
 }
@@ -1739,6 +1855,7 @@ private fun StreamPickerDialog(
     mode: StreamDialogMode,
     autoLaunchInbuilt: Boolean,
     onPlayInbuilt: (InbuiltPlayerRequest) -> Unit,
+    onDownload: (ExtractorLink, List<SubtitleFile>) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val players = remember { DesktopPlayerLauncher.detectAvailablePlayers() }
@@ -1869,7 +1986,7 @@ private fun StreamPickerDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
-                    text = if (mode == StreamDialogMode.Download) "External Download Manager" else "Windows Player",
+                    text = if (mode == StreamDialogMode.Download) "Download with" else "Windows Player",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1903,7 +2020,7 @@ private fun StreamPickerDialog(
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ScrollRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         item(key = "no_sub") {
                             FilterChip(
                                 selected = selectedSubtitle == null,
@@ -1959,7 +2076,7 @@ private fun StreamPickerDialog(
                     }
                     else -> {
                         val links = extracted?.links.orEmpty()
-                        LazyColumn(
+                        ScrollColumn(
                             modifier = Modifier.weight(1f).fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
@@ -1978,7 +2095,10 @@ private fun StreamPickerDialog(
                                         }
                                     },
                                     onAction = {
-                                        if (mode == StreamDialogMode.Download) {
+                                        if (mode == StreamDialogMode.Download && selectedDownloader.type == WindowsDownloaderType.Inbuilt) {
+                                            onDownload(link, extracted?.session?.subtitlesFor(link.url) ?: subs)
+                                            launchStatus = "Added to Downloads (Ctrl+J)"
+                                        } else if (mode == StreamDialogMode.Download) {
                                             DesktopDownloadLauncher.launch(
                                                 downloader = selectedDownloader,
                                                 link = link,
@@ -2076,6 +2196,19 @@ private fun StreamLinkCard(
     }
 }
 
+/** The folder may not exist yet. */
+private fun freeSpace(folder: java.io.File): Long =
+    generateSequence(folder.absoluteFile) { it.parentFile }.firstOrNull { it.isDirectory }?.usableSpace ?: 0L
+
+private fun downloadLabel(item: DownloadItem?): String = when (item?.state) {
+    null -> "⬇"
+    DownloadState.Queued -> "Waiting"
+    DownloadState.Running -> item.fraction?.let { "${(it * 100).toInt()}%" } ?: "..."
+    DownloadState.Paused -> "Paused"
+    DownloadState.Failed -> "Try again"
+    DownloadState.Done -> "✓"
+}
+
 @Composable
 private fun EpisodeRowCard(
     episode: Episode,
@@ -2083,7 +2216,9 @@ private fun EpisodeRowCard(
     onToggleWatched: () -> Unit = {},
     onPlay: () -> Unit,
     onPlayWith: () -> Unit,
+    download: DownloadItem? = null,
     onDownload: () -> Unit,
+    onDownloadWith: () -> Unit,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     Card(
@@ -2152,7 +2287,7 @@ private fun EpisodeRowCard(
                 }
             }
             OutlinedButton(onClick = onDownload, shape = RoundedCornerShape(8.dp)) {
-                Text("⬇")
+                Text(downloadLabel(download))
             }
             WhiteButton(text = "▶ Play", onClick = onPlay)
             Box {
@@ -2185,7 +2320,7 @@ private fun EpisodeRowCard(
                         text = { Text("Download with...") },
                         onClick = {
                             menuExpanded = false
-                            onDownload()
+                            onDownloadWith()
                         },
                     )
                 }
@@ -2201,6 +2336,7 @@ fun MediaPosterCard(
     modifier: Modifier = Modifier,
     subtitleOverride: String? = null,
     progressFraction: Float? = null,
+    onRemove: (() -> Unit)? = null,
     onHoverPrefetch: (suspend () -> Unit)? = null,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -2255,6 +2391,18 @@ fun MediaPosterCard(
                         .fillMaxSize()
                         .background(MaterialTheme.colorScheme.surfaceVariant),
                 )
+                if (onRemove != null) {
+                    Surface(
+                        onClick = onRemove,
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color(0xCC101218),
+                        modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).size(28.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text("✕", color = Color.White, style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
                 if (progressFraction != null && progressFraction > 0f) {
                     Box(
                         modifier = Modifier
