@@ -1,6 +1,7 @@
 package com.lagradost.cloudstream4
 
 import com.lagradost.cloudstream3.utils.ExtractorLink
+import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import java.awt.Desktop
 import java.io.File
 import java.net.URI
@@ -53,6 +54,16 @@ object DesktopDownloadLauncher {
         return detected
     }
 
+    /**
+     * IDM, FDM and custom downloaders only accept a URL on the command line, so direct videos that
+     * need a referer or headers go through [LocalStreamProxy], which adds them.
+     * MicaReel has to stay open until such a download finishes.
+     */
+    fun needsProxy(downloader: DetectedDownloader, link: ExtractorLink): Boolean =
+        downloader.type != WindowsDownloaderType.Browser &&
+            link.type == ExtractorLinkType.VIDEO &&
+            (link.referer.isNotBlank() || link.headers.isNotEmpty())
+
     fun launch(
         downloader: DetectedDownloader,
         link: ExtractorLink,
@@ -63,23 +74,29 @@ object DesktopDownloadLauncher {
             .trim()
             .ifBlank { "CloudStream_Video" }
 
+        val ext = guessExtension(link)
+        val downloadUrl = if (needsProxy(downloader, link)) {
+            LocalStreamProxy.registerStream(link, fileName = "$safeName.$ext")
+        } else {
+            link.url
+        }
+
         when (downloader.type) {
             WindowsDownloaderType.Idm -> {
                 val exe = downloader.executablePath ?: error("IDMan.exe not found")
-                val ext = guessExtension(link)
                 ProcessBuilder(
                     exe,
-                    "/d", link.url,
+                    "/d", downloadUrl,
                     "/f", "$safeName.$ext",
                 ).start()
             }
             WindowsDownloaderType.Fdm -> {
                 val exe = downloader.executablePath ?: error("fdm.exe not found")
-                ProcessBuilder(exe, link.url).start()
+                ProcessBuilder(exe, downloadUrl).start()
             }
             WindowsDownloaderType.Custom -> {
                 val exe = downloader.executablePath ?: error("Custom downloader .exe not found")
-                ProcessBuilder(exe, link.url).start()
+                ProcessBuilder(exe, downloadUrl).start()
             }
             WindowsDownloaderType.Browser -> {
                 if (Desktop.isDesktopSupported()) {

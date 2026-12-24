@@ -8,9 +8,11 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import java.io.File
 
 @Serializable
@@ -133,6 +135,48 @@ object DesktopFirebaseSync {
         }
     }
 
+    /**
+     * Firebase ID tokens expire after one hour, so swap the saved refresh token for a new one.
+     */
+    private fun refreshSession(session: DesktopFirebaseSession): DesktopFirebaseSession {
+        if (session.refreshToken.isBlank()) error("Session expired. Please sign in again")
+        val req = Request.Builder()
+            .url("https://securetoken.googleapis.com/v1/token?key=$apiKey")
+            .post(
+                FormBody.Builder()
+                    .add("grant_type", "refresh_token")
+                    .add("refresh_token", session.refreshToken)
+                    .build()
+            )
+            .build()
+        return DesktopNetworkConfig.sharedOkHttpClient.newCall(req).execute().use { resp ->
+            // 4xx means the refresh token was rejected; anything else is a temporary server problem
+            if (resp.code in 400..499 && resp.code != 429) error("Session expired. Please sign in again")
+            if (!resp.isSuccessful) error("Could not renew session (HTTP ${resp.code})")
+            val obj = json.parseToJsonElement(resp.body.string()).jsonObject
+            session.copy(
+                idToken = obj["id_token"]?.jsonPrimitive?.content ?: error("Missing id_token"),
+                refreshToken = obj["refresh_token"]?.jsonPrimitive?.content ?: session.refreshToken,
+            ).also(::saveSession)
+        }
+    }
+
+    /** Runs an authorized Firestore request, renewing an expired ID token once before giving up. */
+    private fun <T> executeAuthorized(
+        session: DesktopFirebaseSession,
+        request: Request.Builder,
+        handle: (Response) -> T,
+    ): T {
+        fun call(idToken: String): Response = DesktopNetworkConfig.sharedOkHttpClient
+            .newCall(request.header("Authorization", "Bearer $idToken").build())
+            .execute()
+
+        val first = call(session.idToken)
+        if (first.code != 401) return first.use(handle)
+        first.close()
+        return call(refreshSession(session).idToken).use(handle)
+    }
+
     suspend fun pushLibrary(libraryJson: String): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             if (!isConfigured) error("Firebase env keys not configured")
@@ -146,10 +190,8 @@ object DesktopFirebaseSync {
             }.toString()
             val req = Request.Builder()
                 .url(docUrl)
-                .header("Authorization", "Bearer ${session.idToken}")
                 .patch(payload.toRequestBody(JSON_MEDIA))
-                .build()
-            DesktopNetworkConfig.sharedOkHttpClient.newCall(req).execute().use { resp ->
+            executeAuthorized(session, req) { resp ->
                 if (!resp.isSuccessful) {
                     val bodyText = runCatching { resp.body.string() }.getOrDefault("")
                     val msg = runCatching {
@@ -168,11 +210,9 @@ object DesktopFirebaseSync {
             val docUrl = "https://firestore.googleapis.com/v1/projects/$projectId/databases/(default)/documents/users/${session.uid}/sync/library"
             val req = Request.Builder()
                 .url(docUrl)
-                .header("Authorization", "Bearer ${session.idToken}")
                 .get()
-                .build()
-            DesktopNetworkConfig.sharedOkHttpClient.newCall(req).execute().use { resp ->
-                if (resp.code == 404) return@use null
+            executeAuthorized(session, req) { resp ->
+                if (resp.code == 404) return@executeAuthorized null
                 if (!resp.isSuccessful) error("Download failed (HTTP ${resp.code})")
                 val obj = json.parseToJsonElement(resp.body.string()).jsonObject
                 obj["fields"]?.jsonObject?.get("libraryJson")?.jsonObject?.get("stringValue")?.jsonPrimitive?.content
