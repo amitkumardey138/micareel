@@ -12,6 +12,7 @@ on:
           - macos-15
           - macos-latest
           - macos-26
+          - macos-15-intel
 
 permissions:
   contents: write
@@ -51,28 +52,30 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6
 
-      - name: Build macOS Beta DMG (Apple Silicon arm64)
+      - name: Build macOS Beta DMG
         env:
           FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
           FIREBASE_WEB_API_KEY: ${{ secrets.FIREBASE_WEB_API_KEY }}
         run: |
           chmod +x ./gradlew
+          ARCH="$(uname -m)"
+          echo "MACOS_ARCH=$ARCH" >> "$GITHUB_ENV"
           ./gradlew :desktopApp:packageDmg --no-daemon
           DMG=$(find desktopApp/build/compose/binaries/main/dmg -name "*.dmg" | head -n 1)
           if [ -z "$DMG" ]; then
             echo "macOS DMG not found"
             exit 1
           fi
-          cp "$DMG" "desktopApp/build/compose/binaries/main/MicaReel-macOS-Beta-arm64-${APP_VERSION}.dmg"
+          cp "$DMG" "desktopApp/build/compose/binaries/main/MicaReel-macOS-Beta-${ARCH}-${APP_VERSION}.dmg"
 
       - name: Upload macOS Beta DMG artifact
         uses: actions/upload-artifact@v7
         with:
           name: MicaReel-macOS-Beta-DMG
-          path: desktopApp/build/compose/binaries/main/MicaReel-macOS-Beta-arm64-*.dmg
+          path: desktopApp/build/compose/binaries/main/MicaReel-macOS-Beta-*.dmg
 
       - name: Attach macOS Beta DMG to latest GitHub Release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ env.RELEASE_TAG }}
-          files: desktopApp/build/compose/binaries/main/MicaReel-macOS-Beta-arm64-*.dmg
+          files: desktopApp/build/compose/binaries/main/MicaReel-macOS-Beta-*.dmg
