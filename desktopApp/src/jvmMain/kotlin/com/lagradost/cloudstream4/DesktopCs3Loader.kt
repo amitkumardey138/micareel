@@ -172,7 +172,7 @@ object DesktopCs3Loader {
         return writer.toByteArray()
     }
 
-    private fun readManifest(cs3File: File): BasePlugin.Manifest {
+    internal fun readManifest(cs3File: File): BasePlugin.Manifest {
         ZipFile(cs3File).use { zip ->
             val entry = zip.getEntry("manifest.json")
                 ?: error("manifest.json not found in ${cs3File.name}")

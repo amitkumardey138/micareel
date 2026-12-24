@@ -76,6 +76,9 @@ class DesktopRepositoryManager(
     private val reposFile = File(baseDir, "repositories.json")
     private val extensionsDir = File(baseDir, "Extensions")
 
+    /** File name of each installed extension -> URL of the repository it was downloaded from. */
+    private val installSourcesFile = File(baseDir, "extension_sources.json")
+
     override fun getRepositories(): List<RepositoryInfo> = synchronized(lock) {
         if (!reposFile.exists()) return emptyList()
         return runCatching {
@@ -222,6 +225,10 @@ class DesktopRepositoryManager(
         val tempFile = File(extensionsDir, "${targetFile.name}.tmp")
 
         val response = app.get(source.pluginUrl).okhttpResponse
+        if (!response.isSuccessful) {
+            response.close()
+            error("Download failed (HTTP ${response.code})")
+        }
         val body = response.body
         val totalBytes = body.contentLength().takeIf { it > 0 } ?: source.size
 
@@ -249,6 +256,12 @@ class DesktopRepositoryManager(
             }
         }
 
+        // Never replace a working extension with a broken file
+        runCatching { DesktopCs3Loader.readManifest(tempFile) }.onFailure {
+            tempFile.delete()
+            throw IllegalStateException("Invalid extension file for ${source.internalName}", it)
+        }
+
         DesktopCs3Loader.evictPlugin(targetFile.absolutePath)
         Files.move(
             tempFile.toPath(),
@@ -256,8 +269,55 @@ class DesktopRepositoryManager(
             StandardCopyOption.REPLACE_EXISTING,
             StandardCopyOption.ATOMIC_MOVE,
         )
+        saveInstallSource(targetFile.name, source.repositoryUrl)
         targetFile.absolutePath
     }
+
+    private fun readInstallSources(): Map<String, String> = synchronized(lock) {
+        if (!installSourcesFile.exists()) return emptyMap()
+        runCatching {
+            json.decodeFromString<Map<String, String>>(installSourcesFile.readText(Charsets.UTF_8))
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun saveInstallSource(fileName: String, repositoryUrl: String) {
+        synchronized(lock) {
+            runCatching {
+                val updated = readInstallSources() + (fileName to repositoryUrl)
+                installSourcesFile.writeText(json.encodeToString(updated), Charsets.UTF_8)
+            }
+        }
+    }
+
+    /**
+     * Installed extensions that have a newer version in the repository they came from.
+     * If the origin is unknown and several repositories offer the same extension, it is skipped,
+     * so one repository can not silently replace an extension from another.
+     */
+    suspend fun findOutdatedPlugins(plugins: Collection<Plugin>): List<Plugin> = withContext(Dispatchers.IO) {
+        val installSources = readInstallSources()
+        plugins
+            .filter { it.source != null && it.downloadLocation != null }
+            .groupBy { File(it.downloadLocation!!).name }
+            .mapNotNull { (fileName, candidates) ->
+                val origin = installSources[fileName]
+                val plugin = if (origin != null) {
+                    candidates.firstOrNull { it.source?.repositoryUrl == origin }
+                } else {
+                    candidates.singleOrNull()
+                }
+                plugin?.takeIf { isOutdated(it, File(it.downloadLocation!!)) }
+            }
+    }
+
+    private fun isOutdated(plugin: Plugin, file: File): Boolean = runCatching {
+        // Status 0 means the extension is marked as down
+        if (plugin.info.status == 0) return false
+        val sha256 = plugin.source?.digest?.takeIf { it.algorithm.equals("sha256", ignoreCase = true) }
+        if (sha256 != null && sha256Bytes(file).contentEquals(sha256.digest)) return false
+        val installedVersion = DesktopCs3Loader.readManifest(file).version ?: return false
+        plugin.info.version > installedVersion
+    }.getOrDefault(false)
 
     override suspend fun updateRepositoryInfo(repository: RepositoryInfo) {
         val current = getRepositories().toMutableList()
