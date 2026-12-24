@@ -1900,7 +1900,12 @@ private fun StreamPickerDialog(
                                                 link = link,
                                                 suggestedTitle = title,
                                             ).onSuccess {
-                                                launchStatus = "Sent to ${selectedDownloader.type.displayName}"
+                                                launchStatus = "Sent to ${selectedDownloader.type.displayName}" +
+                                                    if (DesktopDownloadLauncher.needsProxy(selectedDownloader, link)) {
+                                                        " — keep MicaReel open until it finishes"
+                                                    } else {
+                                                        ""
+                                                    }
                                             }.onFailure { err ->
                                                 launchStatus = "Download launch failed: ${err.message}"
                                             }

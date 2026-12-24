@@ -12,6 +12,7 @@ import java.net.Socket
 import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
@@ -43,20 +44,25 @@ object LocalStreamProxy {
     @Volatile
     private var serverSocket: ServerSocket? = null
 
-    @Volatile
-    private var currentLink: ExtractorLink? = null
+    private const val MAX_STREAMS = 64
 
+    /** Registered streams by id, so a running download keeps its own headers when another stream starts. */
+    private val streams = object : LinkedHashMap<String, ExtractorLink>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: Map.Entry<String, ExtractorLink>): Boolean = size > MAX_STREAMS
+    }
+
+    /** @param fileName optional last path segment, for download managers that name files after the URL */
     @Synchronized
-    fun registerStream(link: ExtractorLink): String {
-        currentLink = link
+    fun registerStream(link: ExtractorLink, fileName: String? = null): String {
+        val streamId = UUID.randomUUID().toString()
+        synchronized(streams) { streams[streamId] = link }
         val socket = serverSocket ?: ServerSocket(0, 16, InetAddress.getByName("127.0.0.1")).also { server ->
             serverSocket = server
             thread(isDaemon = true, name = "MicaReel-LocalProxy") {
                 acceptLoop(server)
             }
         }
-        val encoded = URLEncoder.encode(link.url, Charsets.UTF_8)
-        return "http://127.0.0.1:${socket.localPort}/proxy?url=$encoded"
+        return toProxyUrl(link.url, socket.localPort, streamId, fileName)
     }
 
     private fun acceptLoop(server: ServerSocket) {
@@ -74,14 +80,24 @@ object LocalStreamProxy {
                 sock.tcpNoDelay = true
                 sock.soTimeout = 30_000
             }
-            val link = currentLink ?: return
             val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
             val requestLine = reader.readLine() ?: return
             val parts = requestLine.split(" ")
             val method = parts.firstOrNull()?.uppercase() ?: "GET"
             val path = parts.getOrNull(1) ?: "/proxy"
 
-            val targetUrl = extractQueryUrl(path) ?: link.url
+            val streamId = extractQueryParam(path, "id")
+            val link = streamId?.let { id -> synchronized(streams) { streams[id] } }
+            if (link == null) {
+                runCatching {
+                    sock.getOutputStream().write(
+                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .toByteArray(Charsets.ISO_8859_1)
+                    )
+                }
+                return
+            }
+            val targetUrl = extractQueryParam(path, "url") ?: link.url
 
             var rangeHeader: String? = null
             while (true) {
@@ -119,7 +135,7 @@ object LocalStreamProxy {
                     if (isPlaylist && method != "HEAD") {
                         val rawText = upstream.body.string()
                         val finalUrl = upstream.request.url.toString()
-                        val rewritten = rewriteM3u8(rawText, finalUrl, localPort)
+                        val rewritten = rewriteM3u8(rawText, finalUrl, localPort, streamId)
                         val bytes = rewritten.toByteArray(Charsets.UTF_8)
 
                         val headers = buildString {
@@ -159,11 +175,11 @@ object LocalStreamProxy {
         }
     }
 
-    private fun extractQueryUrl(path: String): String? {
+    private fun extractQueryParam(path: String, name: String): String? {
         val query = path.substringAfter("?", "")
         if (query.isEmpty()) return null
-        val param = query.split("&").firstOrNull { it.startsWith("url=") } ?: return null
-        return runCatching { URLDecoder.decode(param.removePrefix("url="), Charsets.UTF_8) }.getOrNull()
+        val param = query.split("&").firstOrNull { it.startsWith("$name=") } ?: return null
+        return runCatching { URLDecoder.decode(param.removePrefix("$name="), Charsets.UTF_8) }.getOrNull()
     }
 
     private fun isM3u8Response(url: String, contentType: String?): Boolean {
@@ -174,7 +190,7 @@ object LocalStreamProxy {
             lowerType.contains("x-mpegurl")
     }
 
-    private fun rewriteM3u8(playlist: String, baseUrl: String, localPort: Int): String {
+    private fun rewriteM3u8(playlist: String, baseUrl: String, localPort: Int, streamId: String): String {
         val baseUri = runCatching { URI(baseUrl) }.getOrNull()
         val uriAttrRegex = Regex("""URI="([^"]+)"""")
 
@@ -185,12 +201,12 @@ object LocalStreamProxy {
                 trimmed.startsWith("#") -> {
                     uriAttrRegex.replace(line) { match ->
                         val resolved = resolveUri(baseUri, match.groupValues[1])
-                        """URI="${toProxyUrl(resolved, localPort)}""""
+                        """URI="${toProxyUrl(resolved, localPort, streamId)}""""
                     }
                 }
                 else -> {
                     val resolved = resolveUri(baseUri, trimmed)
-                    toProxyUrl(resolved, localPort)
+                    toProxyUrl(resolved, localPort, streamId)
                 }
             }
         }
@@ -201,8 +217,16 @@ object LocalStreamProxy {
         return runCatching { baseUri?.resolve(raw)?.toString() }.getOrNull() ?: raw
     }
 
-    private fun toProxyUrl(targetUrl: String, localPort: Int): String {
+    private fun toProxyUrl(
+        targetUrl: String,
+        localPort: Int,
+        streamId: String,
+        fileName: String? = null,
+    ): String {
         val encoded = URLEncoder.encode(targetUrl, Charsets.UTF_8)
-        return "http://127.0.0.1:$localPort/proxy?url=$encoded"
+        val nameSegment = fileName
+            ?.let { "/" + URLEncoder.encode(it, Charsets.UTF_8).replace("+", "%20") }
+            .orEmpty()
+        return "http://127.0.0.1:$localPort/proxy$nameSegment?id=$streamId&url=$encoded"
     }
 }

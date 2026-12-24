@@ -70,6 +70,7 @@ import com.lagradost.cloudstream4.theme.CloudStreamThemeMode
 import com.lagradost.cloudstream4.viewmodels.AddRepositoryDialog
 import com.lagradost.cloudstream4.viewmodels.ExtensionsAction
 import com.lagradost.cloudstream4.viewmodels.ExtensionsViewModel2
+import com.lagradost.cloudstream4.viewmodels.RepositoryStatus
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import coil3.disk.DiskCache
@@ -78,7 +79,9 @@ import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import okio.Path.Companion.toOkioPath
 import java.io.File
 import kotlin.system.exitProcess
@@ -191,11 +194,12 @@ fun main(args: Array<String>) {
         val appSettings = rememberAppSettings()
         val mediaRepository = remember { DesktopMediaRepository() }
         val libraryStore = remember { DesktopLibraryStore() }
+        val repositoryManager = remember { DesktopRepositoryManager() }
         @OptIn(InternalAPI::class)
         val extensionsViewModel = remember(appSettings) {
             ExtensionsViewModel2(
                 settings = appSettings,
-                manager = DesktopRepositoryManager(),
+                manager = repositoryManager,
             )
         }
         LaunchedEffect(window, extensionsViewModel) {
@@ -233,6 +237,21 @@ fun main(args: Array<String>) {
                 extensionsViewModel.onAction(
                     ExtensionsAction.SetRepositoryDialog(AddRepositoryDialog(url = initialRepoArg)),
                 )
+            }
+            if (appSettings.plugins.autoUpdate.get()) {
+                launch {
+                    // Wait for the repositories, but do not let one slow repository block the rest
+                    withTimeoutOrNull(60_000L) {
+                        extensionsViewModel.state.first { state ->
+                            val repositories = state.repositories.data.values
+                            repositories.isNotEmpty() && repositories.none { it.status is RepositoryStatus.Loading }
+                        }
+                    }
+                    val installed = extensionsViewModel.state.value.plugins.data.values
+                    repositoryManager.findOutdatedPlugins(installed).forEach { plugin ->
+                        extensionsViewModel.onAction(ExtensionsAction.DownloadPlugin(plugin.uuid))
+                    }
+                }
             }
             if (appSettings.updates.showAppUpdates.get()) {
                 availableUpdate = DesktopUpdateChecker.checkForUpdateIfDue().getOrNull()
